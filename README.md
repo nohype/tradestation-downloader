@@ -80,7 +80,8 @@ tradestation-download --ts-csv
 # _ts.txt bar stamps are UTC by default; 'local' keeps the legacy exchange-local stamps
 tradestation-download --ts-csv --ts-csv-time-basis local
 
-# Bar size in minutes, 1-1440 (default: 1). See the warning in "Output Format"
+# Bar size in minutes, 1-1440 (default: 1). N > 1 is a separate store:
+# this writes @ES_index_1_5min.parquet and never touches the 1-minute file
 tradestation-download --interval 5
 
 # Fetch symbol metadata (metadata.json: exchange timezone, trading hours), then exit
@@ -184,6 +185,8 @@ Notes:
 
 Data is saved as Parquet files in `data_dir`. The layout depends on `storage_format` (config) or `--storage-format`; `single` is the default. With the default datetime index, folder names carry an `_index_1` suffix (see [DateTime Index Mode](#datetime-index-mode)).
 
+Each bar size is its own store. The 1-minute base names are unchanged (`@ES_index_1_1min.parquet`, or the untagged `@ES_index_1/` partition folders). `--interval N` with N > 1 (or a `unit` other than `Minute`) writes a separate store whose name carries a `_{N}min` or `_{N}{unit}` tag: `@ES_index_1_5min.parquet` for single files, `@ES_index_1_5min/` for daily and monthly partitions. Incremental updates and `--full` read and write only the store for the configured interval and unit.
+
 **Single file (default):**
 ```
 data/
@@ -224,7 +227,7 @@ Each row is one 1-minute bar. Columns (`_OUTPUT_COLUMNS` in `tradestation/downlo
 
 Timestamps are **bar END** stamps: a bar stamped `t` covers the minute `(t-1 min, t]`. The downloader drops the newest bar, which may still be incomplete, so it is stored on a later run.
 
-> **Warning: `--interval` and file names.** Single-file names always end in `_1min`, and daily/monthly folders do not include the interval. Bars downloaded with `--interval N` (N > 1) are stored under the same names as 1-minute data, so use a separate `data_dir` for each interval.
+> **Note: `--interval` stores.** With N > 1, `--interval N` writes a separate `_{N}min` store (e.g. `@ES_index_1_5min.parquet`); it never writes the 1-minute store, and each interval keeps its own incremental progress. `--csv` and `--ts-csv` require interval 1 (plain-text names carry no interval), as does session output. If an older version already wrote N-minute bars into the 1-minute store, repair it with this procedure: (1) back up the affected files or folders; (2) confirm `interval: 1` and `unit: Minute` in config; (3) run `tradestation-download --full`. Note that stamps outside the 1-minute history depth stay contaminated even after a 1-minute `--full`, because the 1-minute API does not return them.
 
 ### Plain-text output
 

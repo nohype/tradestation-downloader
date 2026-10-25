@@ -76,6 +76,8 @@ class TsCsvTimeBasis(Enum):
             raise ValueError(f"Invalid ts_csv_time_basis: '{value}'. Must be one of: {valid}") from err
 
 
+VALID_UNITS: tuple[str, ...] = ("Minute", "Daily", "Weekly", "Monthly")
+
 DAY_NAMES: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 SESSION_START_DAYS: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri")
 DAY_LETTERS: dict[str, str] = {
@@ -150,6 +152,11 @@ class DownloadConfig:
         if not 1 <= self.interval <= 1440:
             raise ValueError(
                 f"interval must be between 1 and 1440 minutes, got {self.interval}"
+            )
+        if self.unit not in VALID_UNITS:
+            valid = ", ".join(VALID_UNITS)
+            raise ValueError(
+                f"unit must be one of: {valid}, got {self.unit!r}"
             )
 
 

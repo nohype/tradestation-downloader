@@ -3,15 +3,23 @@ Storage backends for market data persistence.
 """
 
 import logging
+import re
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from .models import StorageFormat
+from .models import VALID_UNITS, StorageFormat
 
 logger = logging.getLogger(__name__)
+
+BASE_TAG = "1min"
+_TAG_SUFFIX = re.compile(
+    r"_(\d+(?:"
+    + "|".join("min" if unit == "Minute" else unit.lower() for unit in VALID_UNITS)
+    + r"))$"
+)
 
 
 def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.DataFrame:
@@ -43,19 +51,55 @@ def symbol_folder(symbol: str, datetime_index: bool) -> str:
     return f"{symbol}_index_1" if datetime_index else symbol
 
 
+def bar_tag(interval: int, unit: str) -> str:
+    """Store tag for a bar size: '1min' for the base key, else e.g. '5min' or '1daily'."""
+    return f"{interval}min" if unit == "Minute" else f"{interval}{unit.lower()}"
+
+
+def store_folder(symbol: str, datetime_index: bool, interval: int, unit: str) -> str:
+    """Store folder name; non-base stores get the bar tag as a suffix."""
+    folder = symbol_folder(symbol, datetime_index)
+    tag = bar_tag(interval, unit)
+    return folder if tag == BASE_TAG else f"{folder}_{tag}"
+
+
 class StorageBackend(ABC):
     """Abstract base class for data storage backends."""
 
-    def __init__(self, data_dir: Path, compression: str = "zstd", datetime_index: bool = True):
+    def __init__(
+        self,
+        data_dir: Path,
+        compression: str = "zstd",
+        datetime_index: bool = True,
+        interval: int = 1,
+        unit: str = "Minute",
+    ):
+        if unit not in VALID_UNITS:
+            valid = ", ".join(VALID_UNITS)
+            raise ValueError(f"unit must be one of: {valid}, got {unit!r}")
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         # Convert "none" to None for pandas (no compression)
         self.compression = None if compression == "none" else compression
         self.datetime_index = datetime_index
+        self.interval = interval
+        self.unit = unit
+        self.tag = bar_tag(interval, unit)
 
     def _get_symbol_folder(self, symbol: str) -> str:
-        """Get folder name with optional _index_1 suffix."""
-        return symbol_folder(symbol, self.datetime_index)
+        """Get store folder name for this backend's bar size."""
+        return store_folder(symbol, self.datetime_index, self.interval, self.unit)
+
+    def _symbol_of(self, name: str) -> str | None:
+        """Symbol for a store folder or file stem of this backend's tag, else None.
+
+        A name without a tag suffix belongs to the base store.
+        """
+        match = _TAG_SUFFIX.search(name)
+        if (match.group(1) if match else BASE_TAG) != self.tag:
+            return None
+        stem = name[: match.start()] if match else name
+        return stem.removesuffix("_index_1")
 
     @abstractmethod
     def save(self, symbol: str, df: pd.DataFrame) -> None:
@@ -127,8 +171,8 @@ class SingleFileStorage(StorageBackend):
     """Store all data for each symbol in a single Parquet file."""
 
     def _get_filepath(self, symbol: str) -> Path:
-        folder = self._get_symbol_folder(symbol)
-        return self.data_dir / f"{folder}_1min.parquet"
+        folder = symbol_folder(symbol, self.datetime_index)
+        return self.data_dir / f"{folder}_{self.tag}.parquet"
 
     def save(self, symbol: str, df: pd.DataFrame) -> None:
         df = _prepare_dataframe(df, self.datetime_index)
@@ -145,8 +189,8 @@ class SingleFileStorage(StorageBackend):
             return None
 
     def list_symbols(self) -> list[str]:
-        files = self.data_dir.glob("*_1min.parquet")
-        return sorted(f.stem.replace("_index_1_1min", "").replace("_1min", "") for f in files)
+        files = self.data_dir.glob(f"*_{self.tag}.parquet")
+        return sorted(self._symbol_of(f.stem) for f in files)
 
     def get_file_size(self, symbol: str) -> int:
         filepath = self._get_filepath(symbol)
@@ -198,9 +242,9 @@ class DailyPartitionedStorage(StorageBackend):
     def list_symbols(self) -> list[str]:
         symbols = []
         for item in self.data_dir.iterdir():
-            if item.is_dir() and list(item.glob("year=*")):
-                name = item.name.replace("_index_1", "") if item.name.endswith("_index_1") else item.name
-                symbols.append(name)
+            symbol = self._symbol_of(item.name)
+            if symbol and item.is_dir() and list(item.glob("year=*")):
+                symbols.append(symbol)
         return sorted(symbols)
 
     def get_file_size(self, symbol: str) -> int:
@@ -310,9 +354,9 @@ class MonthlyPartitionedStorage(StorageBackend):
     def list_symbols(self) -> list[str]:
         symbols = []
         for item in self.data_dir.iterdir():
-            if item.is_dir() and list(item.glob("year_month=*")):
-                name = item.name.replace("_index_1", "") if item.name.endswith("_index_1") else item.name
-                symbols.append(name)
+            symbol = self._symbol_of(item.name)
+            if symbol and item.is_dir() and list(item.glob("year_month=*")):
+                symbols.append(symbol)
         return sorted(symbols)
 
     def get_file_size(self, symbol: str) -> int:
@@ -390,10 +434,18 @@ def create_storage(
     storage_format: StorageFormat,
     data_dir: Path,
     compression: str = "zstd",
-    datetime_index: bool = True
+    datetime_index: bool = True,
+    interval: int = 1,
+    unit: str = "Minute",
 ) -> StorageBackend:
     """Create the appropriate storage backend."""
-    return _BACKENDS[storage_format](data_dir, compression=compression, datetime_index=datetime_index)
+    return _BACKENDS[storage_format](
+        data_dir,
+        compression=compression,
+        datetime_index=datetime_index,
+        interval=interval,
+        unit=unit,
+    )
 
 
 def detect_storage_format(data_dir: Path) -> StorageFormat:

@@ -15,6 +15,7 @@ import pandas as pd
 import requests
 
 from .auth import AuthenticationError, TradeStationAuth
+from .config import ConfigurationError
 from .models import DownloadConfig, OutputFormat, validate_symbol
 from .storage import create_storage
 
@@ -87,6 +88,8 @@ class TradeStationDownloader:
             Path(config.data_dir),
             compression=config.compression.value,
             datetime_index=config.datetime_index,
+            interval=config.interval,
+            unit=config.unit,
         )
         self._stats = DownloadStats()
         self._stats_lock = Lock()  # Thread-safe stats updates
@@ -101,6 +104,22 @@ class TradeStationDownloader:
         incremental: bool = True,
     ) -> DownloadStats:
         """Download data for all configured symbols (parallel or sequential)."""
+        # Plain-text files (plain_data) carry no interval in their names, so any
+        # key other than (1, Minute) would overwrite the 1-minute files. Reject
+        # before any download work happens.
+        plain_text_formats = (OutputFormat.CSV, OutputFormat.TS_CSV)
+        wants_plain_text = any(
+            fmt in plain_text_formats for fmt in self.config.output_formats
+        )
+        if wants_plain_text and (
+            self.config.interval != 1 or self.config.unit != "Minute"
+        ):
+            raise ConfigurationError(
+                "Plain-text output (csv, ts_csv) requires interval 1 and "
+                f"unit 'Minute', got interval={self.config.interval}, "
+                f"unit={self.config.unit!r}"
+            )
+
         symbols = symbols or self.config.symbols
         for symbol in symbols:
             validate_symbol(symbol)
@@ -121,8 +140,7 @@ class TradeStationDownloader:
             self._download_parallel(symbols, incremental, max_workers)
 
         # Export to requested plain-text formats after the Parquet download is complete.
-        plain_text_formats = (OutputFormat.CSV, OutputFormat.TS_CSV)
-        if any(fmt in plain_text_formats for fmt in self.config.output_formats):
+        if wants_plain_text:
             self._export_to_plain_text(symbols)
 
         self._stats.end_time = datetime.now()

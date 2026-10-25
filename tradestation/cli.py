@@ -153,7 +153,9 @@ Examples:
         "--interval",
         type=_interval_type,
         metavar="MINUTES",
-        help="Bar size in minutes: 1-1440 (overrides config; must be 1 with a session)",
+        help="Bar size in minutes: 1-1440 (overrides config; must be 1 with a session). "
+             "N > 1 writes a separate store (<symbol>_<N>min), never the 1-minute store. "
+             "--csv and --ts-csv require interval 1",
     )
     parser.add_argument(
         "--session-file",
@@ -678,9 +680,10 @@ def run_download(args: argparse.Namespace) -> int:
         config.session = resolve_session_settings(args, config.session)
         validate_session(config)
         if config.session is not None:
-            if config.interval != 1:
+            if config.interval != 1 or config.unit != "Minute":
                 raise ConfigurationError(
-                    f"session requires interval 1, got {config.interval}"
+                    f"session requires interval 1 and unit Minute, "
+                    f"got interval {config.interval}, unit {config.unit}"
                 )
             if config.session.file is not None and not Path(config.session.file).is_file():
                 raise ConfigurationError(
@@ -688,6 +691,19 @@ def run_download(args: argparse.Namespace) -> int:
                 )
     except ConfigurationError as e:
         logger.error(str(e))
+        return 1
+
+    # Plain-text files (plain_data) carry no interval in their names, so N > 1 would
+    # overwrite the 1-minute files. Covers --csv/--ts-csv and output_formats from config.
+    if (config.interval != 1 or config.unit != "Minute") and any(
+        fmt in (OutputFormat.CSV, OutputFormat.TS_CSV) for fmt in config.output_formats
+    ):
+        logger.error(
+            "CSV and TS-CSV output require interval 1 and unit Minute "
+            "(got interval %d, unit %s)",
+            config.interval,
+            config.unit,
+        )
         return 1
 
     tz_by_symbol = None
@@ -708,11 +724,13 @@ def run_download(args: argparse.Namespace) -> int:
             symbols_ok = [
                 s for s in config.symbols if s not in downloader.stats.failed_symbols
             ]
+            # Session export reads the 1-minute store only; N-min stores are never read here.
             storage = create_storage(
                 config.storage_format,
                 Path(config.data_dir),
                 compression=config.compression.value,
                 datetime_index=config.datetime_index,
+                interval=1,
             )
             export_sessions(config, storage, symbols_ok, tz_by_symbol)
         return 0 if downloader.stats.errors == 0 else 1

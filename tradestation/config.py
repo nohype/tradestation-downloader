@@ -9,6 +9,7 @@ import yaml
 from .models import (
     DEFAULT_SYMBOLS,
     SESSION_START_DAYS,
+    VALID_UNITS,
     Compression,
     DownloadConfig,
     OutputFormat,
@@ -169,6 +170,12 @@ def _parse_config(data: dict) -> DownloadConfig:
             f"interval must be between 1 and 1440 minutes, got {interval}"
         )
 
+    # Validate unit
+    unit = data.get("unit", "Minute")
+    if unit not in VALID_UNITS:
+        valid = ", ".join(VALID_UNITS)
+        raise ConfigurationError(f"unit must be one of: {valid}, got {unit!r}")
+
     config = DownloadConfig(
         client_id=client_id,
         client_secret=client_secret,
@@ -178,7 +185,7 @@ def _parse_config(data: dict) -> DownloadConfig:
         symbols=symbols,
         categories=categories,
         interval=interval,
-        unit=data.get("unit", "Minute"),
+        unit=unit,
         max_bars_per_request=data.get("max_bars_per_request", 57600),
         rate_limit_delay=data.get("rate_limit_delay", 0.2),
         max_retries=data.get("max_retries", 3),
@@ -272,7 +279,8 @@ tradestation:
 # Data Settings
 data_dir: "./data"           # Where to save downloaded data
 start_date: "2007-01-01"     # How far back to download
-interval: 1                   # Bar size in minutes, 1-1440 (must be 1 with a session)
+interval: 1                   # Bar size in minutes, 1-1440. N > 1 writes its own _Nmin store;
+                              # CSV, TS-CSV, and session output need interval 1
 unit: "Minute"               # Bar unit sent to the API: Minute, Daily, Weekly
 
 # Storage Format (applies to Parquet output)
@@ -280,6 +288,7 @@ unit: "Minute"               # Bar unit sent to the API: Minute, Daily, Weekly
 # "single"  - One parquet file per symbol (e.g., @ES_index_1_1min.parquet)
 # "daily"   - Hive-style partitioned by day (e.g., @ES_index_1/year=2024/month=01/day=15/@ES_index_1.parquet)
 # "monthly" - Hive-style partitioned by month (e.g., @ES_index_1/year_month=2024-01/data-0.parquet)
+# interval: 5 uses a separate store (e.g., @ES_index_1_5min.parquet or @ES_index_1_5min/...)
 storage_format: "single"
 
 # Output Formats

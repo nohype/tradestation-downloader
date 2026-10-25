@@ -471,6 +471,23 @@ class TestRunDownloadSessionValidation:
         assert result == 1
         mock_downloader.assert_not_called()
 
+    def test_config_unit_daily_with_config_session_rejected_before_downloader(self):
+        """unit Daily (interval 1) with a session fails before downloader construction."""
+        config = _config_with_session(file=SESSION_FILE, bar_minutes=50)
+        config.unit = "Daily"
+        args = _args()
+
+        with (
+            patch("tradestation.cli.load_config", return_value=config),
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+        ):
+            mock_downloader.return_value.stats.errors = 0
+
+            result = run_download(args)
+
+        assert result == 1
+        mock_downloader.assert_not_called()
+
     def test_config_interval_5_with_cli_interval_1_is_accepted(self):
         """--interval 1 repairs config interval 5: rule is checked post-override."""
         config = _config_with_session(file=SESSION_FILE, bar_minutes=50)

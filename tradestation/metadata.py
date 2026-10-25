@@ -292,6 +292,7 @@ def run_metadata(config_path: str = "config.yaml") -> int:
             data_dir,
             compression=config.compression.value,
             datetime_index=config.datetime_index,
+            interval=1,
         )
     except Exception as e:
         logger.error("Failed to create storage: %s", e)
@@ -299,7 +300,7 @@ def run_metadata(config_path: str = "config.yaml") -> int:
 
     symbols = storage.list_symbols()
     if not symbols:
-        print("No downloaded symbols found in data directory.", file=sys.stderr)
+        print("No downloaded symbols found in data directory (reads the 1-minute store).", file=sys.stderr)
         return 1
 
     try:

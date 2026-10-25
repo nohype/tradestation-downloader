@@ -50,6 +50,7 @@ def _setup_export(
                 data_dir,
                 compression=config.compression.value,
                 datetime_index=config.datetime_index,
+                interval=1,
             )
         except Exception as e:
             logger.error("Failed to create storage: %s", e)
@@ -61,8 +62,8 @@ def _setup_export(
 
     available = storage.list_symbols()
     if not available:
-        logger.error("No data found in %s", data_dir)
-        print(f"No data found in {data_dir}", file=sys.stderr)
+        logger.error("No data found in %s (reads the 1-minute store)", data_dir)
+        print(f"No data found in {data_dir} (reads the 1-minute store)", file=sys.stderr)
         return None
 
     if symbols is None:

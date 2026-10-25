@@ -112,11 +112,13 @@ TradeStation API -> TradeStationAuth (OAuth2) -> TradeStationDownloader -> Stora
 
 `@ES` below is a symbol. With the default datetime index (`symbol_folder()` in storage.py) the folder is `@ES_index_1`; with `--no-datetime-index` it is `@ES`.
 
-| Format | Structure (datetime index) |
-|--------|----------------------------|
-| `single` (default) | `data/@ES_index_1_1min.parquet` |
-| `daily` | `data/@ES_index_1/year=2024/month=01/day=15/@ES_index_1.parquet` |
-| `monthly` | `data/@ES_index_1/year_month=2024-01/data-0.parquet` |
+Tag rule (`store_folder()` / `bar_tag()` in storage.py): `bar_tag(interval, unit)` is `"{N}min"` for unit `Minute` (so `1min` for the base), else `"{N}{unit.lower()}"` (`1daily`, `2weekly`, `1monthly`). `store_folder(...)` is `symbol_folder(...)` for the base key, else `{symbol_folder}_{tag}` — so each bar size gets its own store under one `data_dir`.
+
+| Format | Base (interval 1, Minute) | N-min (e.g. `--interval 5`) |
+|--------|----------------------------|------------------------------|
+| `single` (default) | `data/@ES_index_1_1min.parquet` | `data/@ES_index_1_5min.parquet` |
+| `daily` | `data/@ES_index_1/year=2024/month=01/day=15/@ES_index_1.parquet` | `data/@ES_index_1_5min/year=2024/month=01/day=15/@ES_index_1_5min.parquet` |
+| `monthly` | `data/@ES_index_1/year_month=2024-01/data-0.parquet` | `data/@ES_index_1_5min/year_month=2024-01/data-0.parquet` |
 
 ## Compression
 
@@ -179,7 +181,7 @@ Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start
 
 ## Gotchas
 
-- **`--interval N` shares file names with 1-minute data.** `SingleFileStorage` always uses `_1min` names, and daily/monthly folders have no interval in them. Use a separate `data_dir` per interval.
+- **`--interval N` writes a separate store.** `bar_tag()` / `store_folder()` in storage.py give each bar size its own file or folder (`@ES_index_1_5min...`); the base key (interval 1, Minute) keeps the legacy untagged/`_1min` names. No separate `data_dir` is needed.
 - **Bar timestamps are bar END** (see Session output).
 - **Config keys vs CLI flags:** there is no `max_workers` config key; `-w` is the only way to set workers.
 - The `plain_data/` directory is a sibling of `data_dir`, not inside it.
