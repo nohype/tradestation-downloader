@@ -1,7 +1,7 @@
 # Session Output in UTC Plan (DST-correct bucket edges)
 
 Status: planned (no code written). Owner: PM. Planner: subagent (this document is the only deliverable).
-Supersedes, for the output time convention only, in `docs/plans/SESSIONS_PLAN.md`: section 3.1 "Output timestamp", the section 3.2 `resample_occurrences` signature, the section 3.5 Parquet paragraph, and risks R2 and R7. Everything else in SESSIONS_PLAN stands.
+Supersedes, for the output time convention only, in `docs/plans/SESSIONS_PLAN.md` (later removed as superseded; recoverable from git history): section 3.1 "Output timestamp", the section 3.2 `resample_occurrences` signature, the section 3.5 Parquet paragraph, and risks R2 and R7. Everything else in SESSIONS_PLAN stands.
 
 ## 1. Goal and scope
 
@@ -11,7 +11,7 @@ Supersedes, for the output time convention only, in `docs/plans/SESSIONS_PLAN.md
 - `tradestation/session_resample.py`: UTC edge construction, resampling on UTC bars, UTC index, error wrapping with the symbol name.
 - `tradestation/cli.py` (`run_download`, around the export call at line 692): handle `SessionError` from the export.
 - Tests: update the expectations that flip, add DST acceptance tests and boundary tests.
-- `docs/plans/SESSIONS_PLAN.md`: supersession pointers only.
+- `docs/plans/SESSIONS_PLAN.md` (later removed): supersession pointers only.
 - Live verification on local data (no API, scratch output only).
 
 **Out of scope**
@@ -243,7 +243,7 @@ Role: `implementer` = narrow and mechanical; `subagent_general` = needs judgemen
 
 ### STEP 3: Docs
 
-**3.1** Add a supersession note at the top of `docs/plans/SESSIONS_PLAN.md`, with one-line pointers at 3.1 (output timestamp), 3.2 (`resample_occurrences` signature), 3.5 (Parquet paragraph), R2 and R7. Do not rewrite history. Role: implementer. Input: this plan, section 1. Output: `docs/plans/SESSIONS_PLAN.md` (edited). Deps: 2.3. Acceptance: the note exists; no other content changes. No README change is needed: the README has no session section, and README:181 already documents UTC bar stamps.
+**3.1** Add a supersession note at the top of `docs/plans/SESSIONS_PLAN.md` (file later removed as superseded), with one-line pointers at 3.1 (output timestamp), 3.2 (`resample_occurrences` signature), 3.5 (Parquet paragraph), R2 and R7. Do not rewrite history. Role: implementer. Input: this plan, section 1. Output: `docs/plans/SESSIONS_PLAN.md` (edited; file later removed). Deps: 2.3. Acceptance: the note exists; no other content changes. No README change is needed: the README has no session section, and README:181 already documents UTC bar stamps.
 
 ### STEP 4: Automated verification
 
@@ -306,7 +306,7 @@ Role: `implementer` = narrow and mechanical; `subagent_general` = needs judgemen
 - [ ] 2.2 `resample_occurrences` on UTC bars with `tz` (green for resampler tests)
 - [ ] 2.3 `export_sessions`: UTC index, symbol-wrapped `SessionError` (green for export tests)
 - [ ] 2.4 `cli.py` handler for export `SessionError` (green for 1.4)
-- [ ] 3.1 Supersession note in `SESSIONS_PLAN.md`
+- [ ] 3.1 Supersession note in `SESSIONS_PLAN.md` (file later removed)
 - [ ] 4.1 Full pytest (only 11 pre-existing failures) and ruff on touched files
 - [ ] 5.1 Regression equality, 4 configs, vs baseline (UTC-converted), plus A/B/C rendered
 - [ ] 5.2 Boundary live check (`@S`, 2024-11-03 01:30 and 2024-03-10 02:30)

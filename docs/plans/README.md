@@ -1,0 +1,16 @@
+# Plans index
+
+## Active plans
+
+- `CSV_DST_FIX_PLAN.md` — TradeStation ASCII export time basis: UTC default, configurable.
+- `INTERVAL_STORAGE_PLAN.md` — interval-based storage for non-1-minute downloads.
+
+## Completed plans
+
+Historical; describe changes, not current behaviour. See `README.md` and `CLAUDE.md` for current behaviour.
+
+- `completed/ORDERS_MODE_PLAN.md` — orders mode: account order history to CSV. Implemented in 8cad200 and related feat commits.
+- `completed/TDPRO_CONVERTER_PLAN.md` — orders-to-tdpro converter (TradingDiary Pro import). Implemented in d56a2a3 and 51e8025.
+- `completed/SESSIONS_UTC_PLAN.md` — session bars exported in UTC with DST-correct local grids. Implemented in 43f73b9.
+
+`docs/plans/SESSIONS_PLAN.md` was removed as superseded (recoverable from git history, e.g. commits ea51b3d and 43f73b9).
