@@ -60,6 +60,32 @@ class OutputFormat(Enum):
             raise ValueError(f"Invalid output format: '{value}'. Must be one of: {valid}") from err
 
 
+DAY_NAMES: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+SESSION_START_DAYS: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri")
+DAY_LETTERS: dict[str, str] = {
+    "sun": "U", "mon": "M", "tue": "T", "wed": "W", "thu": "R", "fri": "F", "sat": "S",
+}
+
+
+def parse_hhmm(value: str) -> int:
+    """'HH:MM' -> minute of day (0..1439). Raises ValueError."""
+    match = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", value) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError(f"Invalid time: {value!r}. Must be 'HH:MM' (00:00-23:59).")
+    return int(match[1]) * 60 + int(match[2])
+
+
+@dataclass(frozen=True)
+class SessionSettings:
+    """Session export settings: one source, either a .cst file or start + end (+ optional days)."""
+
+    file: str | None = None
+    start: str | None = None
+    end: str | None = None
+    days: tuple[str, ...] | None = None
+    bar_minutes: int | None = None
+
+
 @dataclass
 class DownloadConfig:
     """Configuration for the TradeStation data downloader."""
@@ -84,6 +110,7 @@ class DownloadConfig:
     roll_days: int = 6
     output_formats: list[OutputFormat] = field(default_factory=lambda: [OutputFormat.PARQUET])
     config_path: str | None = None
+    session: SessionSettings | None = None
 
     def __post_init__(self):
         """Validate and convert fields after initialization."""

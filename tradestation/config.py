@@ -6,7 +6,16 @@ from pathlib import Path
 
 import yaml
 
-from .models import DEFAULT_SYMBOLS, Compression, DownloadConfig, OutputFormat, StorageFormat
+from .models import (
+    DEFAULT_SYMBOLS,
+    SESSION_START_DAYS,
+    Compression,
+    DownloadConfig,
+    OutputFormat,
+    SessionSettings,
+    StorageFormat,
+    parse_hhmm,
+)
 
 
 class ConfigurationError(Exception):
@@ -152,7 +161,7 @@ def _parse_config(data: dict) -> DownloadConfig:
             f"interval must be between 1 and 1440 minutes, got {interval}"
         )
 
-    return DownloadConfig(
+    config = DownloadConfig(
         client_id=client_id,
         client_secret=client_secret,
         refresh_token=refresh_token,
@@ -168,7 +177,73 @@ def _parse_config(data: dict) -> DownloadConfig:
         storage_format=storage_format,
         compression=compression,
         output_formats=output_formats,
+        session=_parse_session(data.get("session")),
     )
+    validate_session(config)
+    return config
+
+
+def _parse_session(raw: object) -> SessionSettings | None:
+    """Parse the optional 'session' section into SessionSettings (validated by validate_session)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigurationError(f"session must be a mapping, got {type(raw).__name__}")
+    days = raw.get("days")
+    if days is not None and not isinstance(days, list):
+        raise ConfigurationError(f"session days must be a list, got {type(days).__name__}")
+    return SessionSettings(
+        file=raw.get("file"),
+        start=raw.get("start"),
+        end=raw.get("end"),
+        days=None if days is None else tuple(days),
+        bar_minutes=raw.get("bar_minutes"),
+    )
+
+
+def validate_session(config: DownloadConfig) -> None:
+    """Check config.session against the session rules (plan 3.4). No-op when no session is set."""
+    session = config.session
+    if session is None:
+        return
+    if session.file is not None:
+        if not isinstance(session.file, str) or not session.file.strip():
+            raise ConfigurationError("session file must be a non-empty string")
+        if session.start is not None or session.end is not None or session.days is not None:
+            raise ConfigurationError("session: 'file' cannot be combined with start, end, or days")
+    elif session.start is None and session.end is None:
+        if session.days is not None:
+            raise ConfigurationError("session: days requires start and end")
+        raise ConfigurationError("session needs a source: 'file', or 'start' and 'end'")
+    elif session.start is None or session.end is None:
+        raise ConfigurationError("session: start and end must both be set")
+    else:
+        if _session_time(session.start, "start") == _session_time(session.end, "end"):
+            raise ConfigurationError("session: start and end must differ")
+        if session.days is not None and (
+            not session.days or any(day not in SESSION_START_DAYS for day in session.days)
+        ):
+            raise ConfigurationError(
+                f"session days must be a non-empty list of {', '.join(SESSION_START_DAYS)}, "
+                f"got {list(session.days)!r}"
+            )
+    bar_minutes = session.bar_minutes
+    is_int = isinstance(bar_minutes, int) and not isinstance(bar_minutes, bool)
+    if not is_int or not 1 <= bar_minutes <= 1440:
+        raise ConfigurationError(
+            f"session bar_minutes must be an integer 1..1440 (required with a session), "
+            f"got {bar_minutes!r}"
+        )
+    if set(config.output_formats) != {OutputFormat.PARQUET}:
+        raise ConfigurationError("session requires output_formats to be only 'parquet'")
+
+
+def _session_time(value: object, name: str) -> int:
+    """Minute of day for a session start/end; quoting hint covers YAML's sexagesimal parsing."""
+    try:
+        return parse_hhmm(value)
+    except ValueError as e:
+        raise ConfigurationError(f"session {name}: {e} (quote times in YAML)") from e
 
 
 def create_template_config(output_path: str = "config.yaml.template") -> None:

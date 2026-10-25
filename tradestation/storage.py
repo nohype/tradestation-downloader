@@ -38,6 +38,11 @@ def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.Data
     return df
 
 
+def symbol_folder(symbol: str, datetime_index: bool) -> str:
+    """Folder name for a symbol, with optional _index_1 suffix."""
+    return f"{symbol}_index_1" if datetime_index else symbol
+
+
 class StorageBackend(ABC):
     """Abstract base class for data storage backends."""
 
@@ -50,7 +55,7 @@ class StorageBackend(ABC):
 
     def _get_symbol_folder(self, symbol: str) -> str:
         """Get folder name with optional _index_1 suffix."""
-        return f"{symbol}_index_1" if self.datetime_index else symbol
+        return symbol_folder(symbol, self.datetime_index)
 
     @abstractmethod
     def save(self, symbol: str, df: pd.DataFrame) -> None:

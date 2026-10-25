@@ -8,34 +8,53 @@ import logging
 import math
 import re
 import sys
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from .config import ConfigurationError, load_config, load_credentials
+from .config import ConfigurationError, load_config, load_credentials, validate_session
 from .downloader import TradeStationDownloader
 from .models import (
     DEFAULT_SYMBOLS,
+    SESSION_START_DAYS,
     Compression,
     OutputFormat,
+    SessionSettings,
     StorageFormat,
     get_symbols_by_categories,
     validate_symbol,
 )
 
 
-def _interval_type(value: str) -> int:
-    """Argparse type validator for the --interval flag."""
-    try:
-        interval = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            f"interval must be an integer, got {value!r}"
-        ) from exc
-    if not 1 <= interval <= 1440:
-        raise argparse.ArgumentTypeError(
-            f"interval must be between 1 and 1440 minutes, got {interval}"
-        )
-    return interval
+def _minutes_type(label: str) -> Callable[[str], int]:
+    """Argparse type factory for a bar size in minutes (1-1440); label names it in errors."""
+
+    def parse(value: str) -> int:
+        try:
+            minutes = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"{label} must be an integer, got {value!r}"
+            ) from exc
+        if not 1 <= minutes <= 1440:
+            raise argparse.ArgumentTypeError(
+                f"{label} must be between 1 and 1440 minutes, got {minutes}"
+            )
+        return minutes
+
+    return parse
+
+
+_interval_type = _minutes_type("interval")
+_session_bar_minutes_type = _minutes_type("session bar minutes")
+_SESSION_FLAG_NOTE = (
+    "Overrides only this field of the 'session' section in config.yaml; "
+    "a file source and a start/end/days source cannot be mixed across CLI and config."
+)
+SESSION_ARG_DESTS = (
+    "session_file", "session_start", "session_end", "session_days", "session_bar_minutes",
+)
 
 # Configure logging
 logging.basicConfig(
@@ -120,6 +139,35 @@ Examples:
         type=_interval_type,
         metavar="MINUTES",
         help="Bar size in minutes: 1-1440 (overrides config)",
+    )
+    parser.add_argument(
+        "--session-file",
+        metavar="PATH",
+        help=f"Session source: TradeStation .cst file. {_SESSION_FLAG_NOTE}",
+    )
+    parser.add_argument(
+        "--session-start",
+        metavar="HH:MM",
+        help=f"Custom session start time, needs --session-end. {_SESSION_FLAG_NOTE}",
+    )
+    parser.add_argument(
+        "--session-end",
+        metavar="HH:MM",
+        help=f"Custom session end time, needs --session-start. {_SESSION_FLAG_NOTE}",
+    )
+    parser.add_argument(
+        "--session-days",
+        nargs="+",
+        type=str.lower,
+        choices=SESSION_START_DAYS,
+        help=f"Custom session days (default: sun..fri). {_SESSION_FLAG_NOTE}",
+    )
+    parser.add_argument(
+        "--session-bar-minutes",
+        type=_session_bar_minutes_type,
+        metavar="MINUTES",
+        help="Session bar size in minutes, 1-1440, required with a session. "
+             + _SESSION_FLAG_NOTE,
     )
     parser.add_argument(
         "--no-datetime-index",
@@ -428,8 +476,84 @@ def print_categories() -> None:
     print("\nUse --category <name> to download a specific category")
 
 
+def resolve_session_settings(
+    args: argparse.Namespace, config_session: SessionSettings | None
+) -> SessionSettings | None:
+    """Merge CLI session flags over the config `session:` section, field by field (plan 3.4)."""
+    cli = {
+        "file": getattr(args, "session_file", None),
+        "start": getattr(args, "session_start", None),
+        "end": getattr(args, "session_end", None),
+        "days": getattr(args, "session_days", None),
+        "bar_minutes": getattr(args, "session_bar_minutes", None),
+    }
+    cli = {name: value for name, value in cli.items() if value is not None}
+    if config_session is None and not cli:
+        return None
+
+    base = config_session or SessionSettings()
+    custom_fields = ("start", "end", "days")
+    cli_file, cli_custom = "file" in cli, bool(cli.keys() & custom_fields)
+    config_file = base.file is not None
+    config_custom = any(getattr(base, name) is not None for name in custom_fields)
+    if (cli_file and config_custom) or (cli_custom and config_file):
+        cli_source, config_source = (
+            ("--session-file", "start/end/days") if cli_file
+            else ("--session-start/--session-end/--session-days", "file")
+        )
+        raise ConfigurationError(
+            f"session source conflict: {cli_source} cannot be combined with "
+            f"config session {config_source}"
+        )
+    if "days" in cli:
+        cli["days"] = tuple(cli["days"])
+    return replace(base, **cli)
+
+
+def session_timezones(data_dir: Path | str, symbols: list[str]) -> dict[str, str]:
+    """Resolve each symbol's exchange timezone from metadata.json, read-only (3.3)."""
+    from .attributes_ini import entry_timezone, load_metadata
+    from .sessions import SessionError
+
+    metadata = load_metadata(Path(data_dir))
+    entries = (metadata or {}).get("symbols") or {}
+    result = {}
+    for symbol in symbols:
+        entry = entries.get(symbol)
+        if not isinstance(entry, dict):
+            raise SessionError(
+                f"session mode: metadata.json has no entry for {symbol}; "
+                "run `tradestation-download --metadata` first"
+            )
+        tz = entry_timezone(entry)
+        if tz is None:
+            exchange = (entry.get("api") or {}).get("Exchange") or "(missing)"
+            raise SessionError(
+                f"session mode: no timezone mapping for {symbol} "
+                f"(api.Exchange: {exchange})"
+            )
+        result[symbol] = tz
+    return result
+
+
 def run_download(args: argparse.Namespace) -> int:
     """Run the download command."""
+    conflicts = [
+        flag for flag, given in (
+            ("--metadata", args.metadata),
+            ("--export-csv", args.export_csv),
+            ("--export-ts-csv", args.export_ts_csv),
+            ("--rollcheck", args.rollcheck),
+            ("--csv", args.csv_output),
+            ("--ts-csv", args.ts_csv_output),
+        ) if given
+    ]
+    if conflicts and any(getattr(args, dest, None) is not None for dest in SESSION_ARG_DESTS):
+        logger.error(
+            "--session-* flags cannot be combined with %s", ", ".join(conflicts)
+        )
+        return 1
+
     # Handle list commands
     if args.list_symbols:
         print_symbols()
@@ -490,6 +614,12 @@ def run_download(args: argparse.Namespace) -> int:
             requested_formats.append(OutputFormat.TS_CSV)
         config.output_formats = requested_formats
 
+    if config.session is not None and (args.rollcheck or args.csv_output or args.ts_csv_output):
+        logger.error(
+            "A session in config.yaml cannot be combined with --rollcheck, --csv, or --ts-csv"
+        )
+        return 1
+
     # Remember the config file path so the downloader can export after downloading.
     config.config_path = args.config
 
@@ -518,10 +648,48 @@ def run_download(args: argparse.Namespace) -> int:
     if args.workers:
         config.max_workers = args.workers
 
+    try:
+        config.session = resolve_session_settings(args, config.session)
+        validate_session(config)
+        if config.session is not None:
+            if config.interval != 1:
+                raise ConfigurationError(
+                    f"session requires interval 1, got {config.interval}"
+                )
+            if config.session.file is not None and not Path(config.session.file).is_file():
+                raise ConfigurationError(
+                    f"session file not found: {config.session.file}"
+                )
+    except ConfigurationError as e:
+        logger.error(str(e))
+        return 1
+
+    tz_by_symbol = None
+    if config.session is not None:
+        from .sessions import SessionError
+        try:
+            tz_by_symbol = session_timezones(config.data_dir, config.symbols)
+        except SessionError as e:
+            logger.error(str(e))
+            return 1
+
     # Run downloader
     try:
         downloader = TradeStationDownloader(config)
         downloader.download_all(incremental=not args.full)
+        if config.session is not None:
+            from .session_resample import export_sessions
+            from .storage import create_storage
+            symbols_ok = [
+                s for s in config.symbols if s not in downloader.stats.failed_symbols
+            ]
+            storage = create_storage(
+                config.storage_format,
+                Path(config.data_dir),
+                compression=config.compression.value,
+                datetime_index=config.datetime_index,
+            )
+            export_sessions(config, storage, symbols_ok, tz_by_symbol)
         return 0 if downloader.stats.errors == 0 else 1
     except KeyboardInterrupt:
         logger.info("\nDownload interrupted by user")
