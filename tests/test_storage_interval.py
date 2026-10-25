@@ -1,6 +1,6 @@
 """Tests for interval-keyed storage stores.
 
-Spec: docs/plans/INTERVAL_STORAGE_PLAN.md sections 3.2 (naming), 3.3 (storage API), 4.1.
+Spec: docs/plans/completed/INTERVAL_STORAGE_PLAN.md sections 3.2 (naming), 3.3 (storage API), 4.1.
 A store is keyed by (interval, unit). The base key (interval 1, Minute) keeps the legacy
 names; any other key gets a tag suffix on the file or folder name.
 """

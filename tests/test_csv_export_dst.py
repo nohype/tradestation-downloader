@@ -1,6 +1,6 @@
 """DST characterisation and red tests for plain CSV and TS CSV time basis.
 
-Covers docs/plans/CSV_DST_FIX_PLAN.md section 4 subtask 1.1:
+Covers docs/plans/completed/CSV_DST_FIX_PLAN.md section 4 subtask 1.1:
 
 - P1-P3, G1: plain CSV (.txt) stays UTC and attributes.ini SESSION times stay
   exchange-local. These are characterisation tests; they are green on current
