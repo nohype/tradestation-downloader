@@ -354,7 +354,7 @@ def test_cst_stem_empty_after_repeated_1min_strip_raises(temp_data_dir, stem):
 # ---------------------------------------------------------------------------
 
 
-def test_export_converts_utc_to_exchange_local_across_cst_to_cdt(temp_data_dir):
+def test_export_index_is_utc_across_cst_to_cdt(temp_data_dir):
     storage = _write_base(temp_data_dir, "@S", DST_DAY_UTC_STAMPS, closes=[101.0, 102.0, 103.0])
     config = _config(temp_data_dir, _session_settings(start="00:00", end="23:59", bar_minutes=1))
 
@@ -363,17 +363,18 @@ def test_export_converts_utc_to_exchange_local_across_cst_to_cdt(temp_data_dir):
     expected = temp_data_dir / "@S_index_1_1min_custom_0000-2359.parquet"
     assert paths == [expected]
     out = pd.read_parquet(expected)
-    # 07:59 UTC = 01:59 CST; 08:00 UTC = 03:00 CDT (02:xx does not exist that day).
+    # The index is UTC naive (base-data convention): 07:59 UTC = 01:59 CST,
+    # 08:00 UTC = 03:00 CDT (02:xx local does not exist that day).
     assert out.index.tz is None
     assert list(out.index) == [
-        datetime(2024, 3, 10, 1, 59),
-        datetime(2024, 3, 10, 3, 0),
-        datetime(2024, 3, 10, 3, 1),
+        datetime(2024, 3, 10, 7, 59),
+        datetime(2024, 3, 10, 8, 0),
+        datetime(2024, 3, 10, 8, 1),
     ]
     assert list(out["close"]) == [101.0, 102.0, 103.0]
 
 
-def test_export_parquet_metadata_marks_local_time_and_custom_source(temp_data_dir):
+def test_export_parquet_metadata_marks_exchange_timezone_and_custom_source(temp_data_dir):
     storage = _write_base(temp_data_dir, "@S", DST_DAY_UTC_STAMPS)
     config = _config(temp_data_dir, _session_settings(start="00:00", end="23:59", bar_minutes=1))
 
@@ -397,7 +398,7 @@ def test_export_file_source_uses_cst_as_is_and_records_file_source(temp_data_dir
     expected = temp_data_dir / "@S_index_1_60min_1800-1700.parquet"
     assert paths == [expected]
     out = pd.read_parquet(expected)
-    assert datetime(2024, 1, 14, 19, 0) in list(out.index)
+    assert datetime(2024, 1, 15, 1, 0) in list(out.index)
     assert pq.read_schema(expected).metadata[b"session_source"] == b"file"
 
 
@@ -452,10 +453,11 @@ def test_export_with_fake_storage_converts_utc_and_writes_to_data_dir(temp_data_
 
     assert paths == [temp_data_dir / "@S_index_1_1min_custom_0000-2359.parquet"]
     out = pd.read_parquet(paths[0])
+    # UTC naive index: the input UTC stamps pass through unchanged.
     assert list(out.index) == [
-        datetime(2024, 3, 10, 1, 59),
-        datetime(2024, 3, 10, 3, 0),
-        datetime(2024, 3, 10, 3, 1),
+        datetime(2024, 3, 10, 7, 59),
+        datetime(2024, 3, 10, 8, 0),
+        datetime(2024, 3, 10, 8, 1),
     ]
 
 
@@ -465,21 +467,30 @@ def test_export_with_fake_storage_converts_utc_and_writes_to_data_dir(temp_data_
 
 
 def test_export_each_symbol_uses_its_own_timezone(temp_data_dir):
-    storage = _write_base(temp_data_dir, "@S", DST_DAY_UTC_STAMPS)
-    _write_base(temp_data_dir, "@NQ", DST_DAY_UTC_STAMPS)
-    config = _config(temp_data_dir, _session_settings(start="00:00", end="23:59", bar_minutes=1))
+    # Sunday 2024-03-10 (US spring-forward). Session 00:00-06:00 local, N=60.
+    # Both indexes are UTC, so identical stamps cannot discriminate the tz; the
+    # difference is which bars fall inside each symbol's local session.
+    # Chicago: 00:00 CST = 06:00 UTC (S); the 05:30 bar is before the session and
+    # the 06:30 bar lands in the (06:00, 07:00] UTC bucket -> [07:00].
+    # New York: 00:00 EST = 05:00 UTC (S); 05:30 -> 06:00, 06:30 -> 07:00 -> [06:00, 07:00].
+    stamps = ["2024-03-10 05:30", "2024-03-10 06:30"]
+    storage = _write_base(temp_data_dir, "@S", stamps)
+    _write_base(temp_data_dir, "@NQ", stamps)
+    config = _config(temp_data_dir, _session_settings(start="00:00", end="06:00", bar_minutes=60))
 
     paths = _export(
         config, storage, ["@S", "@NQ"], {"@S": "America/Chicago", "@NQ": "America/New_York"}
     )
 
     assert paths == [
-        temp_data_dir / "@S_index_1_1min_custom_0000-2359.parquet",
-        temp_data_dir / "@NQ_index_1_1min_custom_0000-2359.parquet",
+        temp_data_dir / "@S_index_1_60min_custom_0000-0600.parquet",
+        temp_data_dir / "@NQ_index_1_60min_custom_0000-0600.parquet",
     ]
-    # 08:00 UTC = 03:00 CDT (Chicago) = 04:00 EDT (New York): each file uses its own tz.
-    assert datetime(2024, 3, 10, 3, 0) in list(pd.read_parquet(paths[0]).index)
-    assert datetime(2024, 3, 10, 4, 0) in list(pd.read_parquet(paths[1]).index)
+    assert list(pd.read_parquet(paths[0]).index) == [datetime(2024, 3, 10, 7, 0)]
+    assert list(pd.read_parquet(paths[1]).index) == [
+        datetime(2024, 3, 10, 6, 0),
+        datetime(2024, 3, 10, 7, 0),
+    ]
     assert pq.read_schema(paths[0]).metadata[b"exchange_timezone"] == b"America/Chicago"
     assert pq.read_schema(paths[1]).metadata[b"exchange_timezone"] == b"America/New_York"
 
@@ -529,7 +540,8 @@ def test_export_resamples_and_drops_bars_outside_session(temp_data_dir):
     paths = _export(config, storage, ["@S"], {"@S": "America/Chicago"})
 
     out = pd.read_parquet(paths[0])
-    assert list(out.index) == [datetime(2024, 1, 15, 9, 0), datetime(2024, 1, 15, 10, 0)]
+    # UTC naive bucket ends: 09:00 CST = 15:00 UTC, 10:00 CST = 16:00 UTC.
+    assert list(out.index) == [datetime(2024, 1, 15, 15, 0), datetime(2024, 1, 15, 16, 0)]
     first, second = out.iloc[0], out.iloc[1]
     assert (first["open"], first["high"], first["low"], first["close"]) == (2.0, 3.0, 2.0, 3.0)
     assert first["volume"] == 20

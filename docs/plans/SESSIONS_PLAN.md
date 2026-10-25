@@ -3,6 +3,8 @@
 Status: planned (no code written). Owner: PM. Companion docs: `ORDERS_MODE_PLAN.md`, `TDPRO_CONVERTER_PLAN.md`.
 Revision note: session detection from data or metadata is removed (user decision, FINAL). Every session is explicit: a `.cst` file, or custom start/end (+ optional days).
 
+**Superseded (output time convention only) by `SESSIONS_UTC_PLAN.md`.** Session output is UTC naive, the same convention as the base 1-minute data and all plain exports. Occurrences and the bucket grid stay exchange-local wall clock; each wall-clock grid point maps to UTC edges. On a fall-back transition the repeated hour yields separate buckets (one per pass); on spring-forward the skipped hour simply has no edges. A session boundary that is ambiguous or nonexistent in the exchange zone raises `SessionError` and aborts the export (exit 1). The `exchange_timezone` parquet metadata is the zone that defines the wall clock, not the index zone. One-line pointers are placed at 3.1, 3.2, 3.5, R2, and R7 below.
+
 ## 1. Goal and scope
 
 **Goal.** Reproduce TradeStation Desktop (TS Desktop) futures bar behavior for explicitly specified sessions: resample 1-min bars into N-minute bars per session interval, anchored at each interval's start, truncated at the interval's end, timestamped as bucket end in exchange-local time.
@@ -100,7 +102,7 @@ Scratch script (read-only, outside the repo) on `data/@S_index_1_1min.parquet`: 
 - **Occurrence bar membership:** an occurrence `[S, E)` holds the bars with `S < t <= E`. Its first bar is stamped `S+1min`; its last bar is stamped `E`. A bar stamped `E+1min` is outside it.
 - **OHLCV (Q3 ruling, final):** from 1-min bars with stamp in `(lo, hi]`. `open` = first, `high` = max, `low` = min, `close` = last. Sum `volume`, `up_volume`, `down_volume`, `up_ticks`, `down_ticks`, `total_ticks`. `open_interest` = LAST value in the bucket (not summed). Column list verified from `tradestation/downloader.py:24-41` (`_OUTPUT_COLUMNS`): `datetime, open, high, low, close, volume, up_volume, down_volume, up_ticks, down_ticks, open_interest, total_ticks`. Output has `datetime` as index plus the other 11 columns.
 - **Empty buckets dropped.** No bar is cut at trading gaps; only the interval end clips a bucket.
-- **Output timestamp** = `hi` (bucket end, clipped to `E`), exchange-local naive. Already bar-end, so no shift is applied.
+- **Output timestamp** = `hi` (bucket end, clipped to `E`), UTC naive (superseded: was exchange-local naive; see `SESSIONS_UTC_PLAN.md`). Already bar-end, so no shift is applied.
 - **Minute bars outside every interval are ignored.**
 - **End-of-session marker** (`end_of_session: bool`, Q5 ruling, final): parsed and stored on `SessionInterval`. It is `False` for custom intervals and comes from the `.cst` flag for file intervals. It MUST NOT change output in this iteration. A test asserts identical output with the flag flipped.
 - **Trading-time boundaries:** a bar stamped exactly `S` (covering `(S-1, S]`) is outside the occurrence. A bar stamped exactly `E` is inside it.
@@ -173,6 +175,7 @@ def resolve_session(settings: SessionSettings) -> SessionDefinition
 `tradestation/session_resample.py`:
 ```python
 def resample_occurrences(df_local: pd.DataFrame, occurrences: Sequence[Occurrence], bar_minutes: int) -> pd.DataFrame
+    # Superseded signature: resample_occurrences(df_utc, occurrences, bar_minutes, tz) -> UTC naive output (SESSIONS_UTC_PLAN 3.4).
     # df_local: exchange-local naive 1-min bars (DatetimeIndex or 'datetime' column), bar-END stamps.
     # Bucket (lo, hi] holds stamps lo < t <= hi (section 3.1).
     # Returns DatetimeIndex named 'datetime' (bucket end), columns: open, high, low, close, volume,
@@ -263,7 +266,7 @@ session:
   - Days suffix: `_<letters>` ONLY when days are given explicitly, using `DAY_LETTERS` in week order (e.g. `custom_1900-1320_MTWRF`). When days are omitted, NO suffix is added (the Sun-Fri default is not an explicit user choice).
   - Known consequence: explicit `sun..fri` gives `custom_1900-1320_UMTWRF` with the same output as `custom_1900-1320`. Accepted; the name reflects how the user specified the session.
 - File: `{folder}_{N}min_{session}.parquet`, where `folder = storage._get_symbol_folder(symbol)` (so `@S_index_1` when `datetime_index`). Example: `data/@S_index_1_50min_custom_1900-1320.parquet`. Single file regardless of `storage_format` (YAGNI).
-- Parquet: `datetime` index as exchange-local naive. Add parquet key-value metadata `exchange_timezone` and `session_source` (`file` | `custom`) so readers cannot confuse it with the UTC base data (R7).
+- Parquet: `datetime` index as UTC naive (superseded: was exchange-local naive; see `SESSIONS_UTC_PLAN.md` 3.6). Add parquet key-value metadata `exchange_timezone` (the zone defining the session wall clock, not the index zone) and `session_source` (`file` | `custom`).
 - Compression: `config.compression.value`, with `"none"` -> `None`.
 - Writing an empty result: write nothing and log a warning (not an error).
 
@@ -387,12 +390,12 @@ Role legend: `implementer` = mechanical/simple, `subagent_general` = complex. TD
 | # | Item | Impact | Proposed resolution |
 |---|---|---|---|
 | R1 | Bar timestamp semantics (open vs close). | Bucket membership | **RESOLVED (2.5).** Bar-END convention. Bucket `(lo, hi]`. |
-| R2 | DST: wall-clock sessions. On fall-back night a repeated local hour merges (convert_df_timezone drops ambiguity), so a 24-hour session may produce 25 hours on that night. Spring-forward gap produces a 23-hour day. | Bars on DST transition days | Not specified by TS Desktop reference; document, verify on a DST date if data allows. |
+| R2 | DST: wall-clock sessions. On fall-back night a repeated local hour merges (convert_df_timezone drops ambiguity), so a 24-hour session may produce 25 hours on that night. Spring-forward gap produces a 23-hour day. | Bars on DST transition days | Superseded by `SESSIONS_UTC_PLAN.md` 3.2: fall-back passes become separate UTC buckets; skipped spring-forward grid points are dropped; ambiguous/nonexistent session boundaries raise `SessionError`. |
 | R3 | `.cst` flag semantics beyond the marker (`f2`, `f3`, `f5` are always 0; records' `start_tod`/`end_tod` are redundant). | Parser correctness | Parser uses the template as authoritative for times, durations, and flags of the interval model; records supply labels only. Cross-check the record COUNT only (R from the header). Record DOW and per-record flag fields are informational and may disagree with the template (verified: `247.cst` record 1 has startDOW=0, endDOW=1 while its template interval starts Saturday; record 7 has flag 0 while its template interval has flag 1). Do not reject files for these disagreements. `f2`, `f3`, `f5`, `start_tod`/`end_tod`, and the zero field are ignored. |
 | R4 | Import cycle: `config` <-> `metadata` <-> `attributes_ini`. | Import errors | `sessions.py` imports only `models.py`. Time-zone wiring stays in `cli.py` / `export_sessions` arguments. |
 | R5 | Time zone source is `metadata.json`, read-only (`attributes_ini.load_metadata` and the raw `symbols[<symbol>]` entry through `entry_timezone`, which falls back to the static `EXCHANGE_TIMEZONES` mapping; `find_metadata_entry` is NOT used, C1). Session mode never calls `ensure_metadata`, `run_metadata`, or any API. Used for the exchange time zone only, never to define sessions. | Session mode fails if `metadata.json` is missing, lacks the symbol key, or the exchange is unmapped | Missing file or missing symbol key: `SessionError` with the message "run `tradestation-download --metadata` first" (3.3 branch 1). Unmapped exchange: `SessionError` naming the symbol and exchange (3.3 branch 2). All three are checked before any download starts (3.6 step 2): `run_download` returns 1 and no downloader is constructed (red test 3.3a (b2)). Live checks pass the tz explicitly. |
 | R6 | Relative `session.file` paths resolve against the CWD (same as `data_dir`). | Path surprises | Document; consistent with existing behavior. |
-| R7 | Session parquet is exchange-local naive, while base data is UTC naive. Mixing them silently is a bug. | Downstream misreads | Parquet key-value metadata (`exchange_timezone`, `session_source`), documented in README by the implementer of subtask 3.2b (README update optional). |
+| R7 | Session parquet is exchange-local naive, while base data is UTC naive. Mixing them silently is a bug. | Downstream misreads | Superseded by `SESSIONS_UTC_PLAN.md` 3.6: session parquet is now UTC naive like base data; `exchange_timezone` remains and names the zone that defines the session wall clock, not the index zone. |
 | R8 | Overlapping occurrences (e.g. malformed `.cst`) would double-count bars. | Wrong output | `expand_occurrences` raises `SessionError`. |
 | R9 | `247.cst` 1-minute gap and `0040-1600.cst` naming mismatch are known and not corrected. | None for this iteration | Documented in 2.3; used as encoded. |
 | R10 | Sun-Fri default and overnight intervals: a Friday start runs into Saturday (e.g. Fri 19:00 -> Sat 13:20), so Saturday-morning bars appear in output. No Saturday start is created. | Output includes Saturday-morning bars | Consequence of rule 4 (day = start day). Accepted; tested in 4 (day-semantics checks). |

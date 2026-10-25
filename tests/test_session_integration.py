@@ -12,6 +12,7 @@ collection.
 
 import argparse
 import json
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -257,3 +258,60 @@ class TestRunDownloadSessionIntegration:
         export_mock = _export_call([mock_mod, mock_cli])
         symbols_arg = export_mock.call_args.args[2]
         assert list(symbols_arg) == ["@ES"]
+
+    def test_export_session_error_returns_1_and_logs_symbol(
+        self, temp_data_dir, caplog
+    ):
+        """(3.7/O2) SessionError during export aborts the session export: the
+        error is logged naming the symbol, without the generic 'Unexpected
+        error' wrapper, run_download returns 1, and download_all ran once."""
+        config = _make_config(symbols=["@ES", "@NQ"], data_dir=str(temp_data_dir))
+        _write_metadata(
+            temp_data_dir,
+            {"@ES": _entry("CME"), "@NQ": _entry("CME")},
+        )
+        args = _session_args()
+        patch_mod, patch_cli = _patched_export_sessions()
+        error = SessionError(
+            "@ES: session start 2024-11-03 01:30 is ambiguous or nonexistent "
+            "in America/Chicago (DST transition)"
+        )
+        with (
+            patch("tradestation.cli.load_config", return_value=config),
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+            patch_mod as mock_mod,
+            patch_cli as mock_cli,
+            caplog.at_level(logging.ERROR),
+        ):
+            mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.failed_symbols = []
+            mock_mod.side_effect = error
+            mock_cli.side_effect = error
+            result = run_download(args)
+
+        assert result == 1
+        mock_downloader.return_value.download_all.assert_called_once()
+        assert "@ES" in caplog.text
+        assert "01:30" in caplog.text
+        assert "Unexpected error" not in caplog.text
+
+    def test_non_session_unexpected_error_returns_1_and_logs(
+        self, temp_data_dir, caplog
+    ):
+        """A non-session run whose download raises an unexpected error
+        returns 1 and logs the generic 'Unexpected error' message."""
+        config = _make_config(symbols=["@ES"], data_dir=str(temp_data_dir))
+        args = _args()
+        with (
+            patch("tradestation.cli.load_config", return_value=config),
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+            caplog.at_level(logging.ERROR),
+        ):
+            mock_downloader.return_value.download_all.side_effect = RuntimeError(
+                "boom"
+            )
+            result = run_download(args)
+
+        assert result == 1
+        assert "Unexpected error" in caplog.text
+        assert "boom" in caplog.text

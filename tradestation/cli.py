@@ -25,6 +25,7 @@ from .models import (
     get_symbols_by_categories,
     validate_symbol,
 )
+from .sessions import SessionError
 
 
 def _minutes_type(label: str) -> Callable[[str], int]:
@@ -513,7 +514,6 @@ def resolve_session_settings(
 def session_timezones(data_dir: Path | str, symbols: list[str]) -> dict[str, str]:
     """Resolve each symbol's exchange timezone from metadata.json, read-only (3.3)."""
     from .attributes_ini import entry_timezone, load_metadata
-    from .sessions import SessionError
 
     metadata = load_metadata(Path(data_dir))
     entries = (metadata or {}).get("symbols") or {}
@@ -666,7 +666,6 @@ def run_download(args: argparse.Namespace) -> int:
 
     tz_by_symbol = None
     if config.session is not None:
-        from .sessions import SessionError
         try:
             tz_by_symbol = session_timezones(config.data_dir, config.symbols)
         except SessionError as e:
@@ -694,6 +693,9 @@ def run_download(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         logger.info("\nDownload interrupted by user")
         return 130
+    except SessionError as e:
+        logger.error(str(e))
+        return 1
     except Exception as e:
         logger.error("Unexpected error: %s", e)
         if args.verbose:

@@ -51,11 +51,24 @@ SUNDAY_OCCURRENCE_STAMPS = [
 ]
 
 
+TEST_TZ = "America/Chicago"
+
+
 def _resample(df_local, occurrences, bar_minutes):
     """Call resample_occurrences; imported here so this file collects before 2.3 exists."""
     from tradestation.session_resample import resample_occurrences
 
-    return resample_occurrences(df_local, occurrences, bar_minutes)
+    df_utc = df_local.copy()
+    if "datetime" in df_utc.columns:
+        df_utc["datetime"] = (
+            df_utc["datetime"].dt.tz_localize(TEST_TZ).dt.tz_convert("UTC").dt.tz_localize(None)
+        )
+    else:
+        df_utc.index = df_utc.index.tz_localize(TEST_TZ).tz_convert("UTC").tz_localize(None)
+    out = resample_occurrences(df_utc, occurrences, bar_minutes, TEST_TZ)
+    out.index = out.index.tz_localize("UTC").tz_convert(TEST_TZ).tz_localize(None)
+    out.index.name = "datetime"
+    return out
 
 
 def _minutes(start, end):
