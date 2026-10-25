@@ -83,6 +83,8 @@ Examples:
   %(prog)s --list-categories        List symbol categories
   %(prog)s --all-categories         Download symbols from all configured categories
   %(prog)s -s @ES --rollcheck       Check whether to roll each symbol's front contract
+  %(prog)s -s @ES --session-start 19:00 --session-end 13:20 --session-bar-minutes 50
+                                    Session bars (needs metadata.json: run --metadata first)
   %(prog)s orders --help            Orders mode: download account order history to CSV
 """,
     )
@@ -108,7 +110,8 @@ Examples:
         "--storage-format",
         choices=["single", "daily", "monthly"],
         metavar="FORMAT",
-        help="Storage format: single, daily, or monthly",
+        help="Storage format: single, daily, or monthly "
+             "(default: storage_format from config, else single)",
     )
     parser.add_argument(
         "--compression",
@@ -119,7 +122,8 @@ Examples:
     parser.add_argument(
         "--parquet",
         action="store_true",
-        help="Store downloaded data as Parquet files (default when no output format is specified)",
+        help="Include Parquet output (Parquet is always written as canonical storage; "
+             "this is the default when no output format flag is given)",
     )
     parser.add_argument(
         "--csv",
@@ -139,7 +143,7 @@ Examples:
         "--interval",
         type=_interval_type,
         metavar="MINUTES",
-        help="Bar size in minutes: 1-1440 (overrides config)",
+        help="Bar size in minutes: 1-1440 (overrides config; must be 1 with a session)",
     )
     parser.add_argument(
         "--session-file",
@@ -161,7 +165,7 @@ Examples:
         nargs="+",
         type=str.lower,
         choices=SESSION_START_DAYS,
-        help=f"Custom session days (default: sun..fri). {_SESSION_FLAG_NOTE}",
+        help=f"Custom session days, subset of sun..fri (default: sun..fri). {_SESSION_FLAG_NOTE}",
     )
     parser.add_argument(
         "--session-bar-minutes",
@@ -204,8 +208,8 @@ Examples:
     parser.add_argument(
         "--metadata",
         action="store_true",
-        help="Fetch symbol metadata from TradeStation API and derive session times "
-             "from downloaded data, then exit",
+        help="Fetch symbol metadata from TradeStation API into metadata.json (exchange "
+             "timezone; trading hours derived from downloaded data), then exit",
     )
     parser.add_argument(
         "--export-csv",

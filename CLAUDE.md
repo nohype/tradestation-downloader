@@ -4,89 +4,119 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-TradeStation Historical Data Downloader - A Python library and CLI for downloading 1-minute historical futures data from TradeStation's API and storing it in Parquet format.
+TradeStation Historical Data Downloader: a Python library and CLI that downloads 1-minute futures bars from the TradeStation API and stores them as Parquet. It also has an orders mode (account order history to CSV), an orders-to-TradingDiary-Pro converter, and optional session-based bar output.
 
-**Key Features:**
+**Key features:**
 - OAuth2 authentication with automatic token refresh
-- Incremental updates (only download new data)
-- Multiple storage formats (single file, daily/monthly Hive-style partitions)
+- Incremental updates (only new bars are downloaded)
+- Storage layouts: single file, daily or monthly Hive-style partitions
+- Optional CSV and TradeStation ASCII exports in `plain_data/`
+- Session output: N-minute bars per explicitly defined session (see below)
 - Rate limiting with exponential backoff
 
 ## Project Structure
 
 ```
 tradestation/
-├── __init__.py       # Package exports and version
-├── models.py         # StorageFormat enum, DownloadConfig, DEFAULT_SYMBOLS
-├── auth.py           # TradeStationAuth - OAuth2 handling
-├── auth_setup.py     # Interactive OAuth2 setup wizard
-├── storage.py        # StorageBackend ABC + SingleFile/Daily/Monthly implementations
-├── downloader.py     # TradeStationDownloader - core download logic
-├── orders.py         # Orders mode: fetch, incremental parquet cache, CSV export
-├── tdpro.py          # orders-to-tdpro: orders CSV → TradingDiary Pro import format
-├── fx.py             # ECB daily reference rates + JSON cache for tdpro --fx
-├── config.py         # Configuration loading from YAML
-└── cli.py            # Command-line interface
+├── __init__.py          # Package exports and version
+├── models.py            # StorageFormat, OutputFormat, Compression, DownloadConfig,
+│                        #   SessionSettings, DEFAULT_SYMBOLS, validate_symbol
+├── auth.py              # TradeStationAuth: OAuth2 handling
+├── auth_setup.py        # Interactive OAuth2 setup wizard (tradestation-auth)
+├── config.py            # YAML loading/validation, session section, create_template_config
+├── downloader.py        # TradeStationDownloader: download logic, _OUTPUT_COLUMNS
+├── storage.py           # StorageBackend ABC + Single/Daily/Monthly implementations
+├── cli.py               # argparse entry points (download, orders, tdpro, auth)
+├── sessions.py          # .cst parser (two formats), custom sessions, occurrence expansion
+├── session_resample.py  # DST-aware resampling of 1-min bars per session; session export
+├── metadata.py          # --metadata: metadata.json (exchange timezone, derived hours)
+├── attributes_ini.py    # attributes.ini for the TradeStation ASCII export
+├── csv_export.py        # --csv / --ts-csv / --export-* writers into plain_data/
+├── csv_format.py        # Shared CSV formatting and parsing for plain and ASCII output
+├── rollcheck.py         # --rollcheck: front-contract roll recommendation
+├── orders.py            # Orders mode: fetch, incremental Parquet cache, CSV export
+├── tdpro.py             # orders-to-tdpro: orders CSV -> TradingDiary Pro import format
+├── fx.py                # ECB daily reference rates + JSON cache for tdpro --fx
+└── py.typed
 
 tradestation_downloader.py  # Entry point wrapper
 setup_auth.py               # Entry point wrapper
+docs/tdpro_csv_format.txt   # TradingDiary Pro import column reference
+docs/plans/                 # Design plans (historical; may be stale)
 ```
 
 ## Commands
 
-```bash
-# Install (using uv - recommended)
-pip install uv
-uv sync
+Entry points (pyproject.toml): `tradestation-download`, `tradestation-auth`, `orders-to-tdpro`.
 
-# Or standard pip install
-pip install -e .
+```bash
+# Install
+pip install uv && uv sync        # or: pip install -e .   (add [dev] for pytest/ruff)
 
 # OAuth2 setup (interactive)
 tradestation-auth
 
-# Download data
-tradestation-download                         # Incremental update
-tradestation-download -s "@ES" "@NQ" "@CL"   # Specific symbols (quote @ on Windows)
-tradestation-download --full                  # Full download
-tradestation-download --storage-format daily  # Daily partitions
-tradestation-download --compression snappy    # Use snappy compression
-tradestation-download --csv                   # Also write plain CSV files in plain_data
-tradestation-download --ts-csv              # Also write TradeStation ASCII files in plain_data
-tradestation-download --csv --ts-csv        # Write both CSV formats in one run
-tradestation-download --list-symbols          # List all symbols
-tradestation-download --list-categories       # List symbol categories
-tradestation-download --category index        # Download category
+# Download (main command)
+tradestation-download                          # incremental update of configured symbols
+tradestation-download -s "@ES" "@NQ"           # specific symbols (quote @ on Windows)
+tradestation-download --full                   # ignore existing data
+tradestation-download --storage-format daily   # single | daily | monthly
+tradestation-download --compression snappy     # zstd | snappy | gzip | lz4 | none
+tradestation-download --interval 5            # bar size 1-1440 min (see Gotchas)
+tradestation-download --no-datetime-index      # folders without the _index_1 suffix
+tradestation-download -w 8                     # parallel workers (default 4; 1 = sequential)
+tradestation-download --parquet --csv --ts-csv # output formats (Parquet always written)
+tradestation-download --export-csv --export-ts-csv   # export existing Parquet, then exit
+tradestation-download --metadata               # write metadata.json, then exit
+tradestation-download --rollcheck [--roll-days N]    # roll check, then exit
+tradestation-download --list-symbols           # list all default symbols and exit
+tradestation-download --list-categories        # list symbol categories and exit
+tradestation-download --category index         # download one category
+tradestation-download --all-categories         # all categories from config
+tradestation-download -v                       # verbose (debug) logging
 
-# Orders mode (historical orders to CSV)
+# Session output (needs interval 1, Parquet only; see "Session output")
+tradestation-download -s "@ES" --session-start 19:00 --session-end 13:20 --session-bar-minutes 50
+tradestation-download -s "@ES" --session-file sessions/1800-1700.cst --session-bar-minutes 60
+#   --session-days sun mon ...   (subset of sun..fri; default sun..fri)
+
+# Orders mode (account order history to CSV)
 tradestation-download orders [-s START] [-e END] [-a ACCOUNT] [-o OUT] [--full] [--include-open]
 tradestation-download orders -s 2024-01-01 -e 2025-01-31
-tradestation-download orders -a 12345678 -s 2025-01-01 -e latest
 
 # Convert orders CSV to TradingDiary Pro import format (futures)
 orders-to-tdpro orders/<file>.csv
-orders-to-tdpro orders/<file>.csv --fx EUR   # Fill Conversion rate with ECB daily rates
+orders-to-tdpro orders/<file>.csv -m ES=50 -o out.csv
+orders-to-tdpro orders/<file>.csv --fx EUR [--fx-date berlin|utc]
+
+# Tests (pyproject addopts add coverage; --no-cov skips it)
+python -m pytest tests --no-cov -q -p no:cacheprovider
+ruff check tradestation
 ```
 
 ## Architecture
 
-**Design Patterns:**
-- **Strategy Pattern**: `StorageBackend` ABC with `SingleFileStorage`, `DailyPartitionedStorage`, `MonthlyPartitionedStorage` implementations
-- **Factory Pattern**: `create_storage()` creates appropriate backend based on `StorageFormat` enum
-- **Dependency Injection**: `TradeStationDownloader` receives storage backend, allowing easy testing
+**Design patterns:**
+- **Strategy:** `StorageBackend` ABC with `SingleFileStorage`, `DailyPartitionedStorage`, `MonthlyPartitionedStorage`
+- **Factory:** `create_storage()` picks the backend from `StorageFormat`
+- **Dependency injection:** `TradeStationDownloader` receives its storage backend, which makes testing easy
 
-**Data Flow:**
+**Data flow:**
 ```
-TradeStation API → TradeStationAuth (OAuth2) → TradeStationDownloader → StorageBackend → Parquet Files
+TradeStation API -> TradeStationAuth (OAuth2) -> TradeStationDownloader -> StorageBackend -> Parquet
+                                                                       -> csv_export (plain_data/)
+                                                                       -> session_resample (session Parquet)
 ```
 
 ## Storage Formats
 
-| Format | Structure | Use Case |
-|--------|-----------|----------|
-| `single` | `data/ES_1min.parquet` | Simple, small datasets |
-| `daily` | `data/ES/year=2024/month=01/day=15/ES.parquet` | Large datasets, date-range queries |
-| `monthly` | `data/ES/year_month=2024-01/data-0.parquet` | Balance of simplicity and partitioning |
+`@ES` below is a symbol. With the default datetime index (`symbol_folder()` in storage.py) the folder is `@ES_index_1`; with `--no-datetime-index` it is `@ES`.
+
+| Format | Structure (datetime index) |
+|--------|----------------------------|
+| `single` (default) | `data/@ES_index_1_1min.parquet` |
+| `daily` | `data/@ES_index_1/year=2024/month=01/day=15/@ES_index_1.parquet` |
+| `monthly` | `data/@ES_index_1/year_month=2024-01/data-0.parquet` |
 
 ## Compression
 
@@ -100,7 +130,7 @@ TradeStation API → TradeStationAuth (OAuth2) → TradeStationDownloader → St
 
 ## Configuration
 
-`config.yaml` contains API credentials and settings. See `config.yaml.template` for structure.
+`config.yaml` holds API credentials and settings. `config.py` `create_template_config()` writes the commented template; the repo's `config.yaml.template` is the hand-maintained example.
 
 ```yaml
 tradestation:
@@ -108,22 +138,48 @@ tradestation:
   client_secret: "..."
   refresh_token: "..."
 
-storage_format: "single"  # or "daily", "monthly" (applies to Parquet output)
-output_formats:
-  - "parquet"              # always kept as canonical storage
-  # - "csv"                # also write plain CSV .txt files in plain_data
-  # - "ts_csv"             # also write TradeStation ASCII files in plain_data
-compression: "zstd"       # or "snappy", "gzip", "lz4", "none"
 data_dir: "./data"
 start_date: "2007-01-01"
+interval: 1                  # 1-1440 minutes
+unit: "Minute"
+storage_format: "single"     # single | daily | monthly (Parquet layout)
+output_formats: ["parquet"]  # parquet | csv | ts_csv
+compression: "zstd"
+rate_limit_delay: 0.2
+max_retries: 3
+symbols: ["@ES", "@NQ"]
+categories: []               # used with --all-categories
+# session:                   # optional; see "Session output"
 ```
+
+Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start_date`, `symbols`, `categories`, `storage_format`, `compression`, `output_formats`, `interval`, `unit`, `max_bars_per_request`, `rate_limit_delay`, `max_retries`, `session`. Workers and the datetime-index flag are CLI-only (`-w`, `--no-datetime-index`).
+
+## Session output
+
+- **Explicit sessions only.** Bars are grouped only by the session the user defines (a TradeStation `.cst` file, or custom start/end/days). Regular-session detection is not used for session output. (`attributes_ini.derive_regular_session` exists only for the `attributes.ini` of the TS ASCII export.)
+- **Timestamps:** output index is **UTC naive**, bar-END stamps (a bar stamped `t` covers `(t-1, t]`), the same convention as the 1-minute data.
+- **Grids are exchange-local wall clock.** Bars are anchored at each session start in the exchange timezone. The timezone comes from `metadata.json` (run `--metadata` first). Missing entries abort before download.
+- **DST:** a repeated fall-back hour yields separate bars per pass. Skipped-hour grid points yield no bars. Ambiguous or nonexistent session boundaries raise `SessionError` (exit 1).
+- **Days:** start days are `sun..fri`, default all six. Overnight intervals belong to their start day.
+- **Parquet only:** `output_formats` must be `["parquet"]`; `interval` must be 1; not combinable with `--csv`, `--ts-csv`, `--rollcheck`, `--metadata`, or the export flags.
+- **Output file:** `<data_dir>/<symbol folder>_<N>min_<session>.parquet`, e.g. `@ES_index_1_50min_custom_1900-1320.parquet`. File metadata carries `exchange_timezone` and `session_source`.
+- **End-of-session marker:** parsed from `.cst` into `SessionInterval.end_of_session`, but not applied to output.
+- **Modules:** `sessions.py` (parse and expand), `session_resample.py` (resample and export), `cli.py` (`resolve_session_settings`, `session_timezones`, wiring in `run_download`).
 
 ## Key Classes
 
-- `StorageFormat` (Enum): SINGLE, DAILY, MONTHLY
-- `OutputFormat` (Enum): PARQUET, CSV, TS_CSV
-- `Compression` (Enum): ZSTD, SNAPPY, GZIP, LZ4, NONE
-- `DownloadConfig` (dataclass): All configuration parameters
-- `TradeStationAuth`: OAuth2 token management
-- `StorageBackend` (ABC): Abstract storage interface
-- `TradeStationDownloader`: Main download orchestrator
+- `StorageFormat`, `OutputFormat`, `Compression` (Enums, models.py)
+- `DownloadConfig`, `SessionSettings` (dataclasses, models.py)
+- `SessionInterval`, `SessionDefinition`, `Occurrence`, `SessionError` (sessions.py)
+- `ConfigurationError` (config.py)
+- `TradeStationAuth`, `AuthenticationError` (auth.py)
+- `StorageBackend` (ABC) with `SingleFileStorage`, `DailyPartitionedStorage`, `MonthlyPartitionedStorage` (storage.py)
+- `TradeStationDownloader`, `DownloadStats` (downloader.py)
+- `OrdersError`, `AccountResolutionError` (orders.py); `TdproError` (tdpro.py)
+
+## Gotchas
+
+- **`--interval N` shares file names with 1-minute data.** `SingleFileStorage` always uses `_1min` names, and daily/monthly folders have no interval in them. Use a separate `data_dir` per interval.
+- **Bar timestamps are bar END** (see Session output).
+- **Config keys vs CLI flags:** there is no `max_workers` config key; `-w` is the only way to set workers.
+- The `plain_data/` directory is a sibling of `data_dir`, not inside it.

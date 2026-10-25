@@ -10,7 +10,9 @@ Automated download of 1-minute futures data from TradeStation API with increment
 - **Rate Limiting** - Respects API limits with configurable delays
 - **Parquet Storage** - Fast, compressed columnar format
 - **Resume Capability** - Interrupted downloads can be resumed
-- **All US Futures** - Pre-configured list of ~50 continuous contracts
+- **All US Futures** - Pre-configured list of 57 continuous contracts in 13 categories
+- **Plain-text Export** - Optional CSV and TradeStation ASCII files
+- **Session Bars (optional)** - Resample 1-minute bars into N-minute bars for explicitly defined sessions (see [Session Output](#session-output))
 
 ## Quick Start
 
@@ -70,6 +72,16 @@ tradestation-download --storage-format monthly
 
 # Use different compression (default: zstd)
 tradestation-download --compression snappy
+
+# Also write plain CSV / TradeStation ASCII files to plain_data/ (Parquet is still written)
+tradestation-download --csv
+tradestation-download --ts-csv
+
+# Bar size in minutes, 1-1440 (default: 1). See the warning in "Output Format"
+tradestation-download --interval 5
+
+# Fetch symbol metadata (metadata.json: exchange timezone, trading hours), then exit
+tradestation-download --metadata
 
 # List all default symbols
 tradestation-download --list-symbols
@@ -139,23 +151,36 @@ tradestation:
 
 data_dir: "./data"
 start_date: "2007-01-01"
-interval: 1
+interval: 1               # bar size in minutes, 1-1440
 unit: "Minute"
 storage_format: "single"  # single, daily, or monthly
 compression: "zstd"       # zstd, snappy, gzip, lz4, or none
-max_workers: 4            # parallel download workers (1 = sequential)
+output_formats:           # parquet (default), csv, ts_csv
+  - "parquet"
+rate_limit_delay: 0.2     # seconds between API requests
+max_retries: 3
 
 symbols:
   - "@ES"    # E-mini S&P 500
   - "@NQ"    # E-mini Nasdaq 100
   # ... add more symbols
+categories: []            # e.g. ["index", "energy"]; used with --all-categories
+
+# session:               # optional, see "Session Output"
+#   start: "19:00"
+#   end: "13:20"
+#   bar_minutes: 50
 ```
+
+Notes:
+- Parallel workers are set with `-w` / `--workers` (default 4, 1 = sequential). There is no config key for them.
+- CLI flags override config values: `-s` (symbols), `--storage-format`, `--compression`, `--interval`, `--csv`/`--ts-csv`/`--parquet` (output formats), and the `--session-*` flags.
 
 ## Output Format
 
-Data is saved as Parquet files in the `data_dir`. Structure depends on storage format:
+Data is saved as Parquet files in `data_dir`. The layout depends on `storage_format` (config) or `--storage-format`; `single` is the default. With the default datetime index, folder names carry an `_index_1` suffix (see [DateTime Index Mode](#datetime-index-mode)).
 
-**Single file (with datetime index):**
+**Single file (default):**
 ```
 data/
 ├── @ES_index_1_1min.parquet
@@ -163,7 +188,14 @@ data/
 └── @CL_index_1_1min.parquet
 ```
 
-**Monthly partitioned (default with datetime index):**
+**Daily partitions (`--storage-format daily`):**
+```
+data/
+└── @ES_index_1/
+    └── year=2024/month=01/day=15/@ES_index_1.parquet
+```
+
+**Monthly partitions (`--storage-format monthly`):**
 ```
 data/
 ├── @ES_index_1/
@@ -174,16 +206,28 @@ data/
     └── ...
 ```
 
-Each file contains:
+Each row is one 1-minute bar. Columns (`_OUTPUT_COLUMNS` in `tradestation/downloader.py`):
 
-| Column   | Type     | Description              |
-|----------|----------|--------------------------|
-| datetime | datetime | Bar timestamp (UTC)      |
-| open     | float    | Opening price            |
-| high     | float    | High price               |
-| low      | float    | Low price                |
-| close    | float    | Closing price            |
-| volume   | int      | Total volume             |
+| Column | Type | Description |
+|--------|------|-------------|
+| datetime | datetime | Bar timestamp, UTC. The index in default mode; a regular column with `--no-datetime-index` |
+| open, high, low, close | float | OHLC prices |
+| volume | int | Total volume |
+| up_volume, down_volume | int | Volume split by up / down ticks |
+| up_ticks, down_ticks | int | Up / down tick counts |
+| open_interest | int | Open interest |
+| total_ticks | int | Total tick count |
+
+Timestamps are **bar END** stamps: a bar stamped `t` covers the minute `(t-1 min, t]`. The downloader drops the newest bar, which may still be incomplete, so it is stored on a later run.
+
+> **Warning: `--interval` and file names.** Single-file names always end in `_1min`, and daily/monthly folders do not include the interval. Bars downloaded with `--interval N` (N > 1) are stored under the same names as 1-minute data, so use a separate `data_dir` for each interval.
+
+### Plain-text output
+
+- `--csv` (or `output_formats: [csv]`) writes `plain_data/<symbol>.txt`. `--ts-csv` writes `plain_data/<symbol>_ts.txt` and `plain_data/attributes.ini` in TradeStation's third-party ASCII format. `plain_data` is a sibling of `data_dir`. The export runs after the Parquet download, and Parquet is always written too.
+- `--export-csv` / `--export-ts-csv` export the existing Parquet data and exit without downloading.
+- `--metadata` writes `data_dir/metadata.json`. The ASCII export reads it for `attributes.ini` and regenerates it when it is missing or incomplete. Session output also reads its exchange timezone (see [Session Output](#session-output)).
+- The `--csv` / `--ts-csv` / `--export-*` / `--metadata` / `--rollcheck` flags cannot be combined with `--session-*` flags.
 
 ## DateTime Index Mode
 
@@ -216,6 +260,55 @@ data/
 └── @NQ_index_1/
     └── ...
 ```
+
+## Session Output
+
+Session output resamples the stored 1-minute bars into N-minute bars for sessions you define explicitly. It is optional. Without a session, the downloader writes only the 1-minute data described above.
+
+**Sources (exactly one):**
+- A TradeStation `.cst` session file: `--session-file PATH`, or `session: {file: ...}` in config. Both binary `.cst` layouts are read.
+- A custom session: `--session-start HH:MM --session-end HH:MM [--session-days ...]`, or `session: {start, end, days}` in config.
+
+`--session-bar-minutes N` (or `bar_minutes:` in config) is required, 1-1440. CLI flags override the config `session:` section field by field. A file source cannot be mixed with a start/end/days source across the CLI and config (exit 1).
+
+```bash
+# Custom session 19:00 -> 13:20 (overnight), 50-minute bars
+tradestation-download -s @ES --session-start 19:00 --session-end 13:20 --session-bar-minutes 50
+
+# Session from a TradeStation .cst file, 60-minute bars
+tradestation-download -s @ES --session-file sessions/1800-1700.cst --session-bar-minutes 60
+```
+
+```yaml
+# config.yaml: exactly one source, bar_minutes required, interval must be 1
+session:
+  start: "19:00"
+  end: "13:20"
+  days: ["sun", "mon", "tue", "wed", "thu", "fri"]   # optional; default sun..fri
+  bar_minutes: 50
+```
+
+**Rules:**
+- **Explicit sessions only.** Bars are grouped only by the sessions you define; hours are never detected from the data for session output. The only thing read from `metadata.json` is the exchange timezone, so run `tradestation-download --metadata` first. A missing symbol entry, or an exchange with no timezone mapping, aborts with exit 1 before any download. The regular-session derivation that feeds `attributes.ini` for `--ts-csv` is separate and does not affect session output.
+- **Days.** `--session-days` / `days` take start days from `sun`, `mon`, `tue`, `wed`, `thu`, `fri`. The default is all six. Saturday is not allowed. An overnight session belongs to its start day: `days: [sun]` with 19:00 to 13:20 covers Sunday 19:00 through Monday 13:20.
+- **Grid.** Bars are anchored at each session start, using the exchange's local wall-clock time. The last bar of a session is cut at the session end.
+- **Timestamps.** Output is naive UTC, like the 1-minute data, and each stamp is the bar END.
+- **DST.** A repeated fall-back hour produces separate bars for each pass; they are not merged. Grid points in a skipped spring-forward hour produce no bars. If a session start or end is ambiguous or nonexistent in the exchange timezone, the symbol aborts with exit 1 and no session file is written for it. Symbols processed earlier in the same run keep their files, and the 1-minute download is still saved.
+- **Parquet only.** Session output requires `output_formats` to be just `parquet` and `interval` to be 1. It cannot be combined with `--csv`, `--ts-csv`, `--rollcheck`, `--metadata`, `--export-csv`, or `--export-ts-csv`.
+- **Input.** Session files are built from the 1-minute Parquet in `data_dir`, in the configured storage format. Symbols that failed to download in the run are skipped, and symbols without 1-minute data are skipped with a warning. Each session file is rewritten in full on every run.
+- **Exit codes.** Configuration and session errors exit 1. Ctrl-C exits 130.
+
+**Output file naming:** `<data_dir>/<symbol folder>_<N>min_<session>.parquet`, where the symbol folder is `@ES_index_1` (or `@ES` with `--no-datetime-index`).
+
+| Session | Example file |
+|---------|--------------|
+| `1800-1700.cst` (session name = file stem, trailing `_1min` removed) | `@ES_index_1_60min_1800-1700.parquet` |
+| Custom 19:00-13:20, default days | `@ES_index_1_50min_custom_1900-1320.parquet` |
+| Custom 19:00-13:20, `--session-days mon tue` | `@ES_index_1_50min_custom_1900-1320_MT.parquet` |
+
+Each session file's Parquet metadata records `exchange_timezone` (the zone that defines the session's wall clock) and `session_source` (`file` or `custom`). The index itself is always UTC.
+
+The `.cst` end-of-session flag is parsed, but it does not change the output.
 
 ## Orders Mode
 
@@ -286,7 +379,7 @@ Note on `Commission`: TD Pro treats that column as **base currency** — it neve
 ```python
 import pandas as pd
 
-# Load single symbol (monthly partitioned with datetime index)
+# Load one symbol stored as monthly partitions (datetime is the UTC index)
 df = pd.read_parquet("data/@ES_index_1")
 print(df.head())
 
@@ -298,8 +391,8 @@ df_5min = df.resample('5min').agg({
 # Time-based slicing
 df_2024 = df['2024-01':'2024-12']
 
-# Load single file format
-df = pd.read_parquet("data/ES_1min.parquet")
+# Load a single-file symbol (the default storage format)
+df = pd.read_parquet("data/@ES_index_1_1min.parquet")
 ```
 
 ## Python API
@@ -326,16 +419,18 @@ config = DownloadConfig(
 )
 
 downloader = TradeStationDownloader(config)
-data = downloader.download_all()
-
-# Access download statistics
-stats = downloader.stats
+# download_all() returns a DownloadStats object; data is written to data_dir as Parquet
+stats = downloader.download_all()
 print(f"Downloaded {stats.bars_downloaded} bars")
 print(f"Processed {stats.symbols_processed} symbols")
-print(f"Errors: {stats.errors}")
+print(f"Errors: {stats.errors}, failed: {stats.failed_symbols}")
 
-# Use the data
-es_df = data["@ES"]
+# Load a symbol back with the storage backend (default single-file layout)
+from pathlib import Path
+from tradestation import StorageFormat, create_storage
+
+storage = create_storage(StorageFormat.SINGLE, Path("./data"))
+es_df = storage.load("@ES")
 print(es_df.head())
 ```
 
@@ -381,14 +476,15 @@ from pathlib import Path
 
 data_dir = Path("./data")
 
-for f in data_dir.glob("*_1min.parquet"):
+# Single-file layout (default); datetime is the UTC index
+for f in data_dir.glob("*_index_1_1min.parquet"):
     df = pd.read_parquet(f)
-    symbol = f.stem.replace("_1min", "")
+    symbol = f.stem.replace("_index_1_1min", "")
     
     print(f"{symbol}:")
-    print(f"  Date range: {df['datetime'].min()} to {df['datetime'].max()}")
+    print(f"  Date range: {df.index.min()} to {df.index.max()}")
     print(f"  Total bars: {len(df):,}")
-    print(f"  Missing dates: {df['datetime'].diff().gt(pd.Timedelta(minutes=2)).sum()}")
+    print(f"  Gaps over 2 min (includes weekends/holidays): {df.index.to_series().diff().gt(pd.Timedelta(minutes=2)).sum()}")
     print()
 ```
 
@@ -401,7 +497,7 @@ Your refresh token may have expired. Run `tradestation-auth` to get a new one.
 ### "429 Rate Limited" Error
 
 The script handles this automatically, but if persistent:
-- Reduce `max_workers` (e.g., `-w 2`)
+- Reduce the number of workers (e.g., `-w 2`)
 - Increase `rate_limit_delay` in config
 - Reduce number of symbols per run
 
@@ -417,18 +513,21 @@ Some symbols may not have data going back to 2007. Check TradeStation's data ava
 
 ## Default Symbols
 
-Run `tradestation-download --list-symbols` to see all default symbols:
+Run `tradestation-download --list-symbols` to see all 57 default symbols, or `--list-categories` for the category names. Use `--category NAME` to download one category.
 
-- **Equity Index**: @ES, @NQ, @YM, @RTY, @MES, @MNQ, etc.
-- **Energy**: @CL, @NG, @RB, @HO, @BRN
-- **Metals**: @GC, @SI, @HG, @PL, @PA
-- **Treasury**: @US, @TY, @FV, @TU, @UB, @TEN, @TWE
-- **Grains**: @C, @S, @W, @KW, @BO, @SM
-- **Softs**: @KC, @SB, @CT, @CC, @OJ, @LBR
-- **Meats**: @LC, @LH, @FC
-- **Currency**: @EC, @JY, @BP, @AD, @CD, @SF, @DX
-- **Volatility**: @VX
-- **Crypto**: @BTC, @ETH, @MBT, @MET
+- **index**: @ES, @NQ, @YM, @RTY, @EMD, @SMC
+- **micro_index**: @MES, @MNQ, @MYM, @M2K
+- **energy**: @CL, @NG, @RB, @HO
+- **micro_energy**: @MCL, @MNG
+- **metals**: @GC, @SI, @HG, @PL, @PA
+- **micro_metals**: @MGC, @SIL, @MHG
+- **treasuries**: @US, @TY, @FV, @TU, @UB, @TEN
+- **grains**: @C, @S, @W, @KW, @BO, @SM
+- **softs**: @KC, @SB, @CT, @CC, @OJ, @LBR
+- **meats**: @LC, @LH, @FC
+- **currencies**: @EC, @JY, @BP, @AD, @CD, @SF, @DX
+- **volatility**: @VX
+- **crypto**: @BTC, @ETH, @MBT, @MET
 
 ## License
 

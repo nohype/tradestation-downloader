@@ -263,17 +263,18 @@ tradestation:
 # Data Settings
 data_dir: "./data"           # Where to save downloaded data
 start_date: "2007-01-01"     # How far back to download
-interval: 1                   # Bar interval
-unit: "Minute"               # Bar unit: Minute, Daily, Weekly
+interval: 1                   # Bar size in minutes, 1-1440 (must be 1 with a session)
+unit: "Minute"               # Bar unit sent to the API: Minute, Daily, Weekly
 
 # Storage Format (applies to Parquet output)
-# "single"  - One parquet file per symbol (e.g., ES_1min.parquet)
-# "daily"   - Hive-style partitioned by day (e.g., ES/year=2024/month=01/day=15/ES.parquet)
-# "monthly" - Hive-style partitioned by month (e.g., ES/year_month=2024-01/data-0.parquet)
+# Folder names get an "_index_1" suffix by default (--no-datetime-index drops it).
+# "single"  - One parquet file per symbol (e.g., @ES_index_1_1min.parquet)
+# "daily"   - Hive-style partitioned by day (e.g., @ES_index_1/year=2024/month=01/day=15/@ES_index_1.parquet)
+# "monthly" - Hive-style partitioned by month (e.g., @ES_index_1/year_month=2024-01/data-0.parquet)
 storage_format: "single"
 
 # Output Formats
-# "parquet" - Native Parquet files (default)
+# "parquet" - Native Parquet files (default; always written as canonical storage)
 # "csv"     - Plain CSV .txt files in a plain_data sibling directory
 # "ts_csv"  - TradeStation third-party ASCII files in plain_data
 output_formats:
@@ -290,6 +291,7 @@ compression: "zstd"
 # Rate Limiting (be careful not to exceed API limits)
 rate_limit_delay: 0.2        # Seconds between API requests
 max_retries: 3               # Retries on failed requests
+# Parallel download workers: CLI flag -w/--workers (default 4); not a config key.
 
 # Symbols to Download
 # Specify exactly which symbols you want:
@@ -305,6 +307,21 @@ max_retries: 3               # Retries on failed requests
 #   - "index"
 #   - "energy"
 #   - "metals"
+
+# Session output (optional; needs interval: 1; Parquet only, so output_formats must be ["parquet"]).
+# Resamples 1-minute bars into bars per explicit session, in exchange-local wall-clock time.
+# Give exactly one source: a TradeStation .cst file, or start + end (+ optional days).
+# Quote times ("19:00") or YAML reads them as numbers. Uncomment ONE of the two forms below.
+# Session file (path relative to the working directory; cannot combine with start/end/days):
+# session:
+#   file: "sessions/1800-1700.cst"
+#   bar_minutes: 60                     # bar size in minutes, 1-1440, required
+# Custom session (start later than end spans midnight; session grid is exchange-local, output timestamps are UTC):
+# session:
+#   start: "19:00"
+#   end: "13:20"
+#   days: ["sun", "mon", "tue", "wed", "thu", "fri"]   # optional; omit for sun..fri
+#   bar_minutes: 50                     # bar size in minutes, 1-1440, required
 """
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(template)
