@@ -50,6 +50,22 @@ class TestOutputFormat:
             OutputFormat.from_string("invalid")
 
 
+class TestTsCsvTimeBasis:
+    """Tests for TsCsvTimeBasis enum."""
+
+    def test_from_string(self):
+        from tradestation.models import TsCsvTimeBasis
+
+        assert TsCsvTimeBasis.from_string("local") == TsCsvTimeBasis.LOCAL
+        assert TsCsvTimeBasis.from_string("UTC") == TsCsvTimeBasis.UTC
+
+    def test_from_string_invalid(self):
+        from tradestation.models import TsCsvTimeBasis
+
+        with pytest.raises(ValueError, match="Invalid ts_csv_time_basis"):
+            TsCsvTimeBasis.from_string("bogus")
+
+
 class TestDownloadConfig:
     """Tests for DownloadConfig dataclass."""
 
@@ -124,6 +140,17 @@ class TestDownloadConfig:
             output_formats=[OutputFormat.CSV, OutputFormat.PARQUET],
         )
         assert config.output_formats == [OutputFormat.CSV, OutputFormat.PARQUET]
+
+    def test_ts_csv_time_basis_string_conversion(self):
+        from tradestation.models import TsCsvTimeBasis
+
+        config = DownloadConfig(
+            client_id="id",
+            client_secret="secret",
+            refresh_token="token",
+            ts_csv_time_basis="local",
+        )
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
 
     def test_output_formats_default_when_none(self):
         config = DownloadConfig(

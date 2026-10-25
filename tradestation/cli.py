@@ -22,6 +22,7 @@ from .models import (
     OutputFormat,
     SessionSettings,
     StorageFormat,
+    TsCsvTimeBasis,
     get_symbols_by_categories,
     validate_symbol,
 )
@@ -138,6 +139,15 @@ Examples:
         dest="ts_csv_output",
         help="Also write TradeStation third-party ASCII files in plain_data "
              "(Parquet is still written as canonical storage)",
+    )
+    parser.add_argument(
+        "--ts-csv-time-basis",
+        choices=["utc", "local"],
+        metavar="BASIS",
+        default=None,
+        help="Time basis for TradeStation _ts.txt bar stamps: utc (default, UTC) "
+             "or local (exchange wall-clock; repeated fall-back hour duplicated). "
+             "Applies only to ts_csv output; overrides ts_csv_time_basis in config",
     )
     parser.add_argument(
         "--interval",
@@ -577,7 +587,15 @@ def run_download(args: argparse.Namespace) -> int:
         if args.export_csv:
             results.append(run_export_csv(args.config, args.symbols))
         if args.export_ts_csv:
-            results.append(run_export_ts_csv(args.config, args.symbols))
+            time_basis_arg = args.ts_csv_time_basis
+            time_basis = (
+                TsCsvTimeBasis.from_string(time_basis_arg)
+                if time_basis_arg
+                else None
+            )
+            results.append(
+                run_export_ts_csv(args.config, args.symbols, time_basis=time_basis)
+            )
         return 0 if all(result == 0 for result in results) else 1
 
     # Load configuration
@@ -639,6 +657,10 @@ def run_download(args: argparse.Namespace) -> int:
     # Override compression if provided
     if args.compression:
         config.compression = Compression.from_string(args.compression)
+
+    # Override TS CSV time basis if provided
+    if getattr(args, "ts_csv_time_basis", None):
+        config.ts_csv_time_basis = TsCsvTimeBasis.from_string(args.ts_csv_time_basis)
 
     # Override interval if provided
     if args.interval is not None:

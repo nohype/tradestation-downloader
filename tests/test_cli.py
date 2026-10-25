@@ -36,6 +36,7 @@ def _make_args(**overrides):
         "parquet": False,
         "csv_output": False,
         "ts_csv_output": False,
+        "ts_csv_time_basis": None,
         "interval": None,
         "no_datetime_index": False,
         "workers": 4,
@@ -239,7 +240,7 @@ class TestRunDownload:
             result = run_download(args)
 
         assert result == 0
-        mock_ts.assert_called_once_with("config.yaml", ["@ES"])
+        mock_ts.assert_called_once_with("config.yaml", ["@ES"], time_basis=None)
         mock_csv.assert_not_called()
         mock_downloader.assert_not_called()
 
@@ -271,7 +272,7 @@ class TestRunDownload:
 
         assert result == 0
         mock_csv.assert_called_once_with("config.yaml", ["@ES"])
-        mock_ts.assert_called_once_with("config.yaml", ["@ES"])
+        mock_ts.assert_called_once_with("config.yaml", ["@ES"], time_basis=None)
         mock_downloader.assert_not_called()
 
     def test_both_export_flags_failure_still_runs_both(self):
@@ -425,3 +426,75 @@ class TestRunDownload:
         """A fresh DownloadConfig defaults output_formats to [PARQUET]."""
         config = _make_config(symbols=["@ES"])
         assert config.output_formats == [OutputFormat.PARQUET]
+
+    def test_ts_csv_time_basis_flag_overrides_config(self):
+        """--ts-csv-time-basis local overrides a config whose basis is UTC."""
+        from tradestation.models import TsCsvTimeBasis
+
+        config = _make_config(symbols=["@ES"])
+        config.ts_csv_time_basis = TsCsvTimeBasis.UTC
+        args = _make_args(ts_csv_time_basis="local")
+
+        with (
+            patch("tradestation.cli.load_config", return_value=config),
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+        ):
+            mock_downloader.return_value.stats.errors = 0
+            run_download(args)
+
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
+        mock_downloader.assert_called_once_with(config)
+
+    def test_ts_csv_time_basis_flag_absent_keeps_config(self):
+        """Without --ts-csv-time-basis, the config value is preserved."""
+        from tradestation.models import TsCsvTimeBasis
+
+        parser = create_download_parser()
+        assert parser.parse_args([]).ts_csv_time_basis is None
+
+        config = _make_config(symbols=["@ES"])
+        config.ts_csv_time_basis = TsCsvTimeBasis.LOCAL
+        args = _make_args()
+
+        with (
+            patch("tradestation.cli.load_config", return_value=config),
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+        ):
+            mock_downloader.return_value.stats.errors = 0
+            run_download(args)
+
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
+
+    def test_ts_csv_time_basis_invalid_value_rejected(self, capsys):
+        """--ts-csv-time-basis exchange is rejected by argparse choices."""
+        with pytest.raises(SystemExit) as excinfo:
+            create_download_parser().parse_args(
+                ["--ts-csv-time-basis", "exchange"]
+            )
+
+        assert excinfo.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err
+
+    def test_export_ts_csv_passes_time_basis(self):
+        """--export-ts-csv --ts-csv-time-basis local routes the basis to the export."""
+        from tradestation.models import TsCsvTimeBasis
+
+        args = _make_args(
+            export_ts_csv=True, symbols=["@ES"], ts_csv_time_basis="local"
+        )
+
+        with (
+            patch("tradestation.csv_export.run_export_csv") as mock_csv,
+            patch(
+                "tradestation.csv_export.run_export_ts_csv", return_value=0
+            ) as mock_ts,
+            patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
+        ):
+            result = run_download(args)
+
+        assert result == 0
+        mock_ts.assert_called_once_with(
+            "config.yaml", ["@ES"], time_basis=TsCsvTimeBasis.LOCAL
+        )
+        mock_csv.assert_not_called()
+        mock_downloader.assert_not_called()

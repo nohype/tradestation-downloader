@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from tradestation import attributes_ini
-from tradestation.models import DownloadConfig
+from tradestation.models import DownloadConfig, TsCsvTimeBasis
 from tradestation.storage import SingleFileStorage
 
 CSV_EXPORT = importlib.import_module("tradestation.csv_export")
@@ -295,7 +295,9 @@ class TestAttributesIni:
         _save(temp_data_dir, "@ES", _globex_week_df())
         _write_metadata(temp_data_dir, {"@ES": (_api(), "America/Chicago")})
 
-        assert _run_ts_export("config.yaml", ["@ES"], _make_config(temp_data_dir)) == 0
+        config = _make_config(temp_data_dir)
+        config.ts_csv_time_basis = TsCsvTimeBasis.LOCAL
+        assert _run_ts_export("config.yaml", ["@ES"], config) == 0
 
         _, rows = _read_ini(_ini_path(temp_data_dir))
         row = rows["ES_ts"]

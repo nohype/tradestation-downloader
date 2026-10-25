@@ -200,6 +200,67 @@ class TestConfigOutputFormats:
             _parse_config(data)
 
 
+class TestConfigTsCsvTimeBasis:
+    """Tests for ts_csv_time_basis parsing."""
+
+    def test_default_ts_csv_time_basis_is_utc(self, temp_data_dir):
+        """Absent ts_csv_time_basis defaults to TsCsvTimeBasis.UTC."""
+        from tradestation.models import TsCsvTimeBasis
+
+        config = _write_and_load(temp_data_dir, BASE_CONFIG)
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+        parsed = _parse_config(BASE_CONFIG)
+        assert parsed.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+    def test_ts_csv_time_basis_local(self, temp_data_dir):
+        """The value 'local' parses to TsCsvTimeBasis.LOCAL."""
+        from tradestation.models import TsCsvTimeBasis
+
+        data = {**BASE_CONFIG, "ts_csv_time_basis": "local"}
+
+        config = _write_and_load(temp_data_dir, data)
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
+
+        parsed = _parse_config(data)
+        assert parsed.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
+
+    def test_ts_csv_time_basis_uppercase_utc(self, temp_data_dir):
+        """The value 'UTC' is case-insensitive and parses to UTC."""
+        from tradestation.models import TsCsvTimeBasis
+
+        data = {**BASE_CONFIG, "ts_csv_time_basis": "UTC"}
+
+        config = _write_and_load(temp_data_dir, data)
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+        parsed = _parse_config(data)
+        assert parsed.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+    def test_invalid_ts_csv_time_basis_raises_configuration_error(
+        self, temp_data_dir
+    ):
+        """An invalid ts_csv_time_basis raises ConfigurationError."""
+        data = {**BASE_CONFIG, "ts_csv_time_basis": "exchange"}
+
+        with pytest.raises(ConfigurationError, match="local"):
+            _write_and_load(temp_data_dir, data)
+        with pytest.raises(ConfigurationError, match="local"):
+            _parse_config(data)
+
+    def test_empty_ts_csv_time_basis_treated_as_default(self, temp_data_dir):
+        """An empty YAML value for ts_csv_time_basis is treated as the default."""
+        from tradestation.models import TsCsvTimeBasis
+
+        data = {**BASE_CONFIG, "ts_csv_time_basis": None}
+
+        config = _write_and_load(temp_data_dir, data)
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+        parsed = _parse_config(data)
+        assert parsed.ts_csv_time_basis == TsCsvTimeBasis.UTC
+
+
 def _write_credentials_file(temp_data_dir, data, filename="config.yaml"):
     """Write data to a YAML file and load credentials from it."""
     config_path = temp_data_dir / filename

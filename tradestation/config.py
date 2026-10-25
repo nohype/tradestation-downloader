@@ -14,6 +14,7 @@ from .models import (
     OutputFormat,
     SessionSettings,
     StorageFormat,
+    TsCsvTimeBasis,
     parse_hhmm,
 )
 
@@ -150,6 +151,13 @@ def _parse_config(data: dict) -> DownloadConfig:
     except ValueError as e:
         raise ConfigurationError(str(e)) from e
 
+    # Parse ts_csv_time_basis (empty/missing defaults to UTC)
+    ts_csv_time_basis_str = data.get("ts_csv_time_basis") or "utc"
+    try:
+        ts_csv_time_basis = TsCsvTimeBasis.from_string(ts_csv_time_basis_str)
+    except ValueError as e:
+        raise ConfigurationError(str(e)) from e
+
     # Validate interval
     interval = data.get("interval", 1)
     if not isinstance(interval, int) or isinstance(interval, bool):
@@ -177,6 +185,7 @@ def _parse_config(data: dict) -> DownloadConfig:
         storage_format=storage_format,
         compression=compression,
         output_formats=output_formats,
+        ts_csv_time_basis=ts_csv_time_basis,
         session=_parse_session(data.get("session")),
     )
     validate_session(config)
@@ -279,6 +288,10 @@ storage_format: "single"
 # "ts_csv"  - TradeStation third-party ASCII files in plain_data
 output_formats:
   - "parquet"
+
+# Time basis for ts_csv (*_ts.txt) bar timestamps (CLI flag: --ts-csv-time-basis {{utc,local}})
+# "utc" keeps UTC stamps (default); "local" writes exchange-local time (legacy; DST fall-back repeats an hour)
+ts_csv_time_basis: "utc"
 
 # Compression Algorithm
 # "zstd"   - Best compression ratio, good speed (recommended)

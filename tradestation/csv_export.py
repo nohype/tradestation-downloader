@@ -8,7 +8,7 @@ from . import attributes_ini
 from .config import ConfigurationError, load_config
 from .csv_format import build_plain_csv_output, build_ts_csv_output
 from .metadata import convert_df_timezone
-from .models import validate_symbol
+from .models import TsCsvTimeBasis, validate_symbol
 from .storage import create_storage, detect_storage_format
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ def _setup_export(
 ):
     """Load config, create storage, and resolve target symbols.
 
-    Returns (storage, output_dir, targets, data_dir) or None on error.
+    Returns (storage, output_dir, targets, data_dir, config) or None on error.
     """
     if config is None:
         try:
@@ -87,7 +87,7 @@ def _setup_export(
     output_dir = data_dir.parent / "plain_data"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    return storage, output_dir, targets, data_dir
+    return storage, output_dir, targets, data_dir, config
 
 
 
@@ -104,7 +104,7 @@ def _run_export(
     setup = _setup_export(config_path, symbols, config=config, storage=storage)
     if setup is None:
         return 1
-    storage, output_dir, targets, _data_dir = setup
+    storage, output_dir, targets, _data_dir, _config = setup
 
     total_rows = 0
     for symbol in targets:
@@ -150,18 +150,23 @@ def run_export_ts_csv(
     symbols: list[str] | None = None,
     config=None,
     storage=None,
+    time_basis: TsCsvTimeBasis | None = None,
 ) -> int:
     """Export to TradeStation third-party ASCII format (_ts.txt). Returns 0 success, 1 error.
 
-    Date/Time are written in the exchange timezone (matching SESSION 1 in
-    attributes.ini); a row per exported symbol is upserted into
-    plain_data/attributes.ini. metadata.json is regenerated via --metadata when
-    it is missing or lacks data needed for the exported symbols.
+    Bar Date/Time stamps are UTC naive by default (``ts_csv_time_basis: utc``).
+    With basis ``local`` they are written in the exchange wall-clock time
+    (legacy behaviour; a repeated fall-back hour appears twice). The
+    ``attributes.ini`` SESSION columns are always computed from the
+    exchange-local frame in both bases; a row per exported symbol is upserted
+    into plain_data/attributes.ini. metadata.json is regenerated automatically
+    when it is missing or lacks data needed for the exported symbols.
     """
     setup = _setup_export(config_path, symbols, config=config, storage=storage)
     if setup is None:
         return 1
-    storage, output_dir, targets, data_dir = setup
+    storage, output_dir, targets, data_dir, config = setup
+    basis = time_basis or config.ts_csv_time_basis
 
     metadata = attributes_ini.ensure_metadata(config_path, data_dir, targets)
     if metadata is None:
@@ -187,7 +192,8 @@ def run_export_ts_csv(
             continue
 
         local_df = convert_df_timezone(df, timezone)
-        out_df, output_columns = build_ts_csv_output(local_df)
+        bars = local_df if basis is TsCsvTimeBasis.LOCAL else df.copy()
+        out_df, output_columns = build_ts_csv_output(bars)
 
         path = output_dir / f"{symbol}_ts.txt"
         with path.open("w", encoding="utf-8", newline="") as f:

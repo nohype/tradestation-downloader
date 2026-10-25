@@ -60,6 +60,22 @@ class OutputFormat(Enum):
             raise ValueError(f"Invalid output format: '{value}'. Must be one of: {valid}") from err
 
 
+class TsCsvTimeBasis(Enum):
+    """Time basis for TradeStation ASCII (_ts.txt) bar timestamps."""
+
+    UTC = "utc"      # UTC naive stamps (default), like base 1-minute data
+    LOCAL = "local"  # Exchange-local naive stamps (legacy behaviour)
+
+    @classmethod
+    def from_string(cls, value: str) -> "TsCsvTimeBasis":
+        """Create TsCsvTimeBasis from string value."""
+        try:
+            return cls(value.lower())
+        except ValueError as err:
+            valid = ", ".join(f"'{b.value}'" for b in cls)
+            raise ValueError(f"Invalid ts_csv_time_basis: '{value}'. Must be one of: {valid}") from err
+
+
 DAY_NAMES: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 SESSION_START_DAYS: tuple[str, ...] = ("sun", "mon", "tue", "wed", "thu", "fri")
 DAY_LETTERS: dict[str, str] = {
@@ -109,6 +125,7 @@ class DownloadConfig:
     # --rollcheck: roll when the front contract's expiration/first-notice is within N days
     roll_days: int = 6
     output_formats: list[OutputFormat] = field(default_factory=lambda: [OutputFormat.PARQUET])
+    ts_csv_time_basis: TsCsvTimeBasis = TsCsvTimeBasis.UTC
     config_path: str | None = None
     session: SessionSettings | None = None
 
@@ -124,6 +141,8 @@ class DownloadConfig:
             fmt if isinstance(fmt, OutputFormat) else OutputFormat.from_string(fmt)
             for fmt in self.output_formats
         ]
+        if isinstance(self.ts_csv_time_basis, str):
+            self.ts_csv_time_basis = TsCsvTimeBasis.from_string(self.ts_csv_time_basis)
         if not isinstance(self.interval, int) or isinstance(self.interval, bool):
             raise ValueError(
                 f"interval must be an integer, got {type(self.interval).__name__}"
