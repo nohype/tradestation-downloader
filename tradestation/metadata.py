@@ -197,7 +197,7 @@ def derive_session_times(df: pd.DataFrame) -> dict:
     if series.empty:
         return {}
 
-    dayofweek = series.dt.dayofweek
+    dayofweek = series.dt.day_of_week
     times = series.dt.time
 
     session_times = {}

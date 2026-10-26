@@ -224,7 +224,7 @@ def derive_regular_session(df_local: pd.DataFrame) -> tuple[str, str, str] | Non
     if series is None or series.empty:
         return None
     bar_minutes = series.dt.hour * 60 + series.dt.minute
-    weekdays = {_WEEKDAY_TO_LETTER[d] for d in series[bar_minutes == start_minute].dt.dayofweek}
+    weekdays = {_WEEKDAY_TO_LETTER[d] for d in series[bar_minutes == start_minute].dt.day_of_week}
     if not weekdays:
         return None
     days = "".join(letter for letter in _DAY_LETTERS if letter in weekdays)
