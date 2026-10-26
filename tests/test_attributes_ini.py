@@ -157,9 +157,13 @@ def _read_ini(path):
 
 
 @pytest.fixture(autouse=True)
-def _clean_plain_data(temp_data_dir):
-    """Remove the shared plain_data sibling directory before and after tests."""
+def _clean_plain_data(temp_data_dir, tmp_path):
+    """Remove the test's plain_data sibling directory before and after tests."""
     plain_data = temp_data_dir.parent / "plain_data"
+    if not plain_data.resolve().is_relative_to(tmp_path.resolve()):
+        raise RuntimeError(
+            f"plain_data path {plain_data} is outside tmp_path {tmp_path}"
+        )
     shutil.rmtree(plain_data, ignore_errors=True)
     yield
     shutil.rmtree(plain_data, ignore_errors=True)
@@ -331,6 +335,7 @@ class TestAttributesIni:
 
         ini = _ini_path(temp_data_dir)
         ini.parent.mkdir(parents=True, exist_ok=True)
+        (ini.parent / "@NG_DAILY_20Y_MAY2026.txt").touch()
         example_header = EXAMPLE_INI.read_text(encoding="utf-8").splitlines()[0]
         other_row = (
             'NG_DAILY_20Y_MAY2026,FUTURE,MM/DD/YYYY,NYMEX,1/1000,1,10000.00,'
@@ -452,6 +457,95 @@ class TestAttributesIni:
         assert row["CATEGORY"] == "FUTURE"
         assert row["DATE FORMAT"] == "MM/DD/YYYY"
         assert row["EXCHANGE"] == "CME"
+
+
+def _seed_ini(path, *lines):
+    path.write_text("\r\n".join([attributes_ini.ATTRIBUTES_HEADER, *lines]) + "\r\n", encoding="utf-8")
+
+
+def _row_line(key, description="stale"):
+    return f'{key},FUTURE,MM/DD/YYYY,CME,1/100,25,50.00,1700,1600,UMTWR,"{description}",,,,,,,,,0x409'
+
+
+def _ini_row(key, description):
+    row = dict.fromkeys(attributes_ini.ATTRIBUTES_FIELDS, "")
+    row.update({"SYMBOL": key, "CATEGORY": "FUTURE", "DESCRIPTION": description})
+    return row
+
+
+class TestPruneStaleRows:
+    """upsert_attributes_ini keeps only rows whose @<SYMBOL>.txt exists in plain_data."""
+
+    def test_stale_row_without_ts_file_is_removed(self, tmp_path):
+        """OLD_ts has no @OLD_ts.txt next to attributes.ini: its row is dropped."""
+        ini = tmp_path / "attributes.ini"
+        _seed_ini(ini, _row_line("OLD_ts"), _row_line("KEEP_ts"))
+        (tmp_path / "@KEEP_ts.txt").touch()
+
+        attributes_ini.upsert_attributes_ini(ini, {})
+
+        _, rows = _read_ini(ini)
+        assert list(rows) == ["KEEP_ts"]
+
+    def test_row_with_ts_file_is_kept_and_updated(self, tmp_path):
+        """KEEP_ts has its TS file, so it survives and is updated from the new row."""
+        ini = tmp_path / "attributes.ini"
+        _seed_ini(ini, _row_line("KEEP_ts"))
+        (tmp_path / "@KEEP_ts.txt").touch()
+
+        attributes_ini.upsert_attributes_ini(ini, {"KEEP_ts": _ini_row("KEEP_ts", "fresh")})
+
+        _, rows = _read_ini(ini)
+        assert list(rows) == ["KEEP_ts"]
+        assert rows["KEEP_ts"]["DESCRIPTION"] == "fresh"
+
+    def test_new_row_without_ts_file_is_not_written(self, tmp_path):
+        """The check runs after the TS files are written: a row whose file is absent is dropped."""
+        ini = tmp_path / "attributes.ini"
+
+        attributes_ini.upsert_attributes_ini(ini, {"NEW_ts": _ini_row("NEW_ts", "new")})
+
+        _, rows = _read_ini(ini)
+        assert rows == {}
+
+    def test_missing_attributes_ini_is_created_with_rows(self, tmp_path):
+        """With no attributes.ini and the TS file present, the file is created as before."""
+        (tmp_path / "@ES_ts.txt").touch()
+        ini = tmp_path / "attributes.ini"
+
+        attributes_ini.upsert_attributes_ini(ini, {"ES_ts": _ini_row("ES_ts", "fresh")})
+
+        _, rows = _read_ini(ini)
+        assert list(rows) == ["ES_ts"]
+        assert rows["ES_ts"]["DESCRIPTION"] == "fresh"
+
+    def test_header_and_crlf_unchanged_after_prune(self, tmp_path):
+        """After pruning, the file is exactly example header + kept row, CRLF only."""
+        ini = tmp_path / "attributes.ini"
+        _seed_ini(ini, _row_line("OLD_ts"), _row_line("KEEP_ts"))
+        (tmp_path / "@KEEP_ts.txt").touch()
+
+        attributes_ini.upsert_attributes_ini(ini, {})
+
+        example_header = EXAMPLE_INI.read_text(encoding="utf-8").splitlines()[0]
+        expected = "\r\n".join([example_header, _row_line("KEEP_ts")]) + "\r\n"
+        assert ini.read_bytes() == expected.encode("utf-8")
+
+    def test_symbol_exported_this_run_is_written_when_its_file_is_new(self, temp_data_dir):
+        """ES_ts.txt is created by the same run: the existing ES_ts row is kept and updated."""
+        _save(temp_data_dir, "@ES", _small_df())
+        _write_metadata(temp_data_dir, {"@ES": (_api(), "UTC")})
+        ini = _ini_path(temp_data_dir)
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        _seed_ini(ini, _row_line("ES_ts"))
+        assert not (ini.parent / "@ES_ts.txt").exists()
+
+        assert _run_ts_export("config.yaml", ["@ES"], _make_config(temp_data_dir)) == 0
+
+        assert (ini.parent / "@ES_ts.txt").exists()
+        _, rows = _read_ini(ini)
+        assert list(rows) == ["ES_ts"]
+        assert rows["ES_ts"]["DESCRIPTION"] == "E-mini S&P 500"
 
 
 class TestFindMetadataEntry:

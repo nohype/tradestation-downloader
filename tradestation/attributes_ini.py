@@ -315,12 +315,17 @@ def _read_rows(path: Path) -> tuple[list[str], dict[str, dict]]:
 
 
 def upsert_attributes_ini(path: Path, rows: dict[str, dict]) -> None:
-    """Insert or update rows keyed by SYMBOL, leaving other entries unchanged."""
+    """Insert or update rows keyed by SYMBOL, then drop rows with no TS file.
+
+    A row is kept only while ``@<SYMBOL>.txt`` exists next to ``path``, so the
+    TS files of the current run must be written before this is called.
+    """
     order, existing = _read_rows(path) if path.exists() else ([], {})
     for key, row in rows.items():
         if key not in existing:
             order.append(key)
         existing[key] = row
+    order = [key for key in order if (path.parent / f"@{key}.txt").exists()]
 
     lines = [ATTRIBUTES_HEADER] + [_serialize_row(existing[key]) for key in order]
     with path.open("w", encoding="utf-8", newline="") as f:

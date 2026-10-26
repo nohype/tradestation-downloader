@@ -67,9 +67,13 @@ def _create_sample_df_with_open_interest(dates, na=False):
 
 
 @pytest.fixture(autouse=True)
-def _clean_plain_data(temp_data_dir):
-    """Remove the shared plain_data sibling directory before and after tests."""
+def _clean_plain_data(temp_data_dir, tmp_path):
+    """Remove the test's plain_data sibling directory before and after tests."""
     plain_data = temp_data_dir.parent / "plain_data"
+    if not plain_data.resolve().is_relative_to(tmp_path.resolve()):
+        raise RuntimeError(
+            f"plain_data path {plain_data} is outside tmp_path {tmp_path}"
+        )
     shutil.rmtree(plain_data, ignore_errors=True)
     yield
     shutil.rmtree(plain_data, ignore_errors=True)
