@@ -18,6 +18,8 @@ Automated download of 1-minute futures data from TradeStation API with increment
 
 ### 1. Install
 
+Requirements: **Python 3.13 or newer** (3.14 recommended) and **pandas 3.1 or newer** — pandas 2.x is not supported, because it writes different Parquet timestamp units and the stored data assumes nanosecond precision. Other dependencies (pyarrow, requests, pyyaml) are installed automatically; on Windows the `tzdata` package supplies the `zoneinfo` timezone database.
+
 ```bash
 # From PyPI (recommended)
 pip install tradestation-downloader
@@ -29,8 +31,8 @@ uv sync
 # Or standard pip from source
 pip install -e .
 
-# For development (includes pytest, ruff)
-pip install -e ".[dev]"
+# For development (installs pytest, pytest-cov, ruff, build, twine)
+uv sync --extra dev          # or: pip install -e ".[dev]"
 ```
 
 ### 2. Get TradeStation API Credentials

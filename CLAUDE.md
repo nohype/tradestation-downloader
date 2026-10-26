@@ -51,7 +51,7 @@ Entry points (pyproject.toml): `tradestation-download`, `tradestation-auth`, `or
 
 ```bash
 # Install
-pip install uv && uv sync        # or: pip install -e .   (add [dev] for pytest/ruff)
+pip install uv && uv sync --extra dev   # or: pip install -e ".[dev]"; Python >=3.13, pandas >=3.1 (pandas 2.x unsupported — stored data assumes ns timestamps)
 
 # OAuth2 setup (interactive)
 tradestation-auth
@@ -89,9 +89,9 @@ orders-to-tdpro orders/<file>.csv
 orders-to-tdpro orders/<file>.csv -m ES=50 -o out.csv
 orders-to-tdpro orders/<file>.csv --fx EUR [--fx-date berlin|utc]
 
-# Tests (pyproject addopts add coverage; --no-cov skips it)
-python -m pytest tests --no-cov -q -p no:cacheprovider
-ruff check tradestation
+# Tests (pyproject addopts add coverage; --no-cov skips it). Dev tools come from `uv sync --extra dev`.
+uv run pytest tests --no-cov -q -p no:cacheprovider
+uv run ruff check tradestation
 ```
 
 ## Architecture
@@ -187,3 +187,4 @@ Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start
 - **`_ts.txt` time basis:** the TradeStation ASCII export writes exchange-local stamps by default (`ts_csv_time_basis: local`); `utc` is the alternative. The plain `.txt` export is always UTC, and `attributes.ini` SESSION columns are always exchange-local.
 - **Config keys vs CLI flags:** there is no `max_workers` config key; `-w` is the only way to set workers.
 - The `plain_data/` directory is a sibling of `data_dir`, not inside it.
+- **Timezone handling uses the stdlib `zoneinfo`** (no `pytz`); on Windows the `tzdata` package supplies the IANA database. Stored datetimes are normalized to `datetime64[ns]` at the storage and session-write boundaries (pandas 3 default unit is ns).
