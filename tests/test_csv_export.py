@@ -321,7 +321,7 @@ class TestExportCsv:
         lines = text.splitlines()
         expected_header = (
             '"Date","Time","Open","High","Low","Close","Vol",'
-            '"open_interest","total_ticks"'
+            '"OpenInterest","TotalTicks"'
         )
         assert lines[0] == expected_header
         assert len(lines) == len(df) + 1
@@ -363,7 +363,7 @@ class TestExportCsv:
         lines = text.splitlines()
         expected_header = (
             '"Date","Time","Open","High","Low","Close","Vol",'
-            '"open_interest","total_ticks"'
+            '"OpenInterest","TotalTicks"'
         )
         assert lines[0] == expected_header
         assert len(lines) == len(df) + 1
@@ -410,7 +410,7 @@ class TestExportCsv:
         lines = text.splitlines()
         expected_header = (
             '"Date","Time","Open","High","Low","Close","Vol",'
-            '"open_interest","total_ticks"'
+            '"OpenInterest","TotalTicks"'
         )
         assert lines[0] == expected_header
         assert len(lines) == len(df) + 1
