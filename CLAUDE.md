@@ -12,7 +12,7 @@ TradeStation Historical Data Downloader: a Python library and CLI that downloads
 - Storage layouts: single file, daily or monthly Hive-style partitions
 - Optional CSV and TradeStation ASCII exports in `plain_data/`
 - Session output: N-minute bars per explicitly defined session (see below)
-- Rate limiting with exponential backoff
+- Rate limiting: HTTP 429 waits the Retry-After header (default 60 s); exponential backoff (2**retry) only for RequestException
 
 ## Project Structure
 
@@ -66,6 +66,7 @@ tradestation-download --interval 5            # bar size 1-1440 min (see Gotchas
 tradestation-download --no-datetime-index      # folders without the _index_1 suffix
 tradestation-download -w 8                     # parallel workers (default 4; 1 = sequential)
 tradestation-download --parquet --csv --ts-csv # output formats (Parquet always written)
+tradestation-download --ts-csv-time-basis utc  # _ts.txt stamps: local (default) | utc; overrides config
 tradestation-download --export-csv --export-ts-csv   # export existing Parquet, then exit
 tradestation-download --metadata               # write metadata.json, then exit
 tradestation-download --rollcheck [--roll-days N]    # roll check, then exit

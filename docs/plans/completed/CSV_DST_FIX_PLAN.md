@@ -2,7 +2,7 @@
 
 > **Superseded (default):** the TS CSV (`_ts.txt`) default is now **exchange-local**, not UTC. The user's final decision changed it, citing the TradeStation ASCII third-party spec ("All times need to be in exchange time") and TS Desktop exports. `ts_csv_time_basis: utc` / `--ts-csv-time-basis utc` remains available. The UTC-default statements below are historical.
 
-Status: revision 2, planned (no code written). Owner: PM. Planner: subagent (this document is the only deliverable).
+Status: completed; implemented in 89ad0a9 and a0abb82 (TS default changed to exchange-local in a0abb82). Owner: PM. Planner: subagent (this document is the only deliverable).
 Builds on `docs/plans/completed/SESSIONS_UTC_PLAN.md` (session output, commit 43f73b9). Follows its section 5 format.
 
 **PM decision (FINAL):** the TradeStation ASCII export (`plain_data/<SYM>_ts.txt`) time basis defaults to UTC and is configurable, through a config key and a CLI flag. Plain `.txt` CSV stays UTC (no change). `attributes.ini` SESSION columns stay exchange-local (no change, byte-identical).

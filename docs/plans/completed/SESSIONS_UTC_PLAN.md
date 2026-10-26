@@ -1,6 +1,6 @@
 # Session Output in UTC Plan (DST-correct bucket edges)
 
-Status: planned (no code written). Owner: PM. Planner: subagent (this document is the only deliverable).
+Status: completed; implemented in 43f73b9. Owner: PM. Planner: subagent (this document is the only deliverable).
 Supersedes, for the output time convention only, in `docs/plans/SESSIONS_PLAN.md` (later removed as superseded; recoverable from git history): section 3.1 "Output timestamp", the section 3.2 `resample_occurrences` signature, the section 3.5 Parquet paragraph, and risks R2 and R7. Everything else in SESSIONS_PLAN stands.
 
 ## 1. Goal and scope
