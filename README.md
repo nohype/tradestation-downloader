@@ -77,8 +77,8 @@ tradestation-download --compression snappy
 tradestation-download --csv
 tradestation-download --ts-csv
 
-# _ts.txt bar stamps are UTC by default; 'local' keeps the legacy exchange-local stamps
-tradestation-download --ts-csv --ts-csv-time-basis local
+# _ts.txt bar stamps are exchange-local by default; 'utc' writes UTC stamps instead
+tradestation-download --ts-csv --ts-csv-time-basis utc
 
 # Bar size in minutes, 1-1440 (default: 1). N > 1 is a separate store:
 # this writes @ES_index_1_5min.parquet and never touches the 1-minute file
@@ -161,7 +161,7 @@ storage_format: "single"  # single, daily, or monthly
 compression: "zstd"       # zstd, snappy, gzip, lz4, or none
 output_formats:           # parquet (default), csv, ts_csv
   - "parquet"
-ts_csv_time_basis: "utc"  # _ts.txt bar stamps: utc (default) or local (exchange wall-clock)
+ts_csv_time_basis: "local"  # _ts.txt bar stamps: local (default, exchange wall-clock) or utc
 rate_limit_delay: 0.2     # seconds between API requests
 max_retries: 3
 
@@ -231,7 +231,7 @@ Timestamps are **bar END** stamps: a bar stamped `t` covers the minute `(t-1 min
 
 ### Plain-text output
 
-- `--csv` (or `output_formats: [csv]`) writes `plain_data/<symbol>.txt`. `--ts-csv` writes `plain_data/<symbol>_ts.txt` and `plain_data/attributes.ini` in TradeStation's third-party ASCII format. `plain_data` is a sibling of `data_dir`. The export runs after the Parquet download, and Parquet is always written too. `<symbol>.txt` bar stamps are always UTC. `<symbol>_ts.txt` bar stamps are UTC by default; `ts_csv_time_basis: "local"` (or `--ts-csv-time-basis local`) gives the legacy exchange-local stamps, where a repeated fall-back hour is written twice with identical stamps. `attributes.ini` SESSION columns are exchange-local in both modes.
+- `--csv` (or `output_formats: [csv]`) writes `plain_data/<symbol>.txt`. `--ts-csv` writes `plain_data/<symbol>_ts.txt` and `plain_data/attributes.ini` in TradeStation's third-party ASCII format. `plain_data` is a sibling of `data_dir`. The export runs after the Parquet download, and Parquet is always written too. `<symbol>.txt` bar stamps are always UTC. `<symbol>_ts.txt` bar stamps are exchange-local by default, as TradeStation's ASCII third-party spec requires; `ts_csv_time_basis: "utc"` (or `--ts-csv-time-basis utc`) writes UTC stamps instead. A repeated fall-back hour is written twice with identical stamps in the local output, a limitation of the format. `attributes.ini` SESSION columns are exchange-local in both modes.
 - `--export-csv` / `--export-ts-csv` export the existing Parquet data and exit without downloading.
 - `--metadata` writes `data_dir/metadata.json`. The ASCII export reads it for `attributes.ini` and regenerates it when it is missing or incomplete. Session output also reads its exchange timezone (see [Session Output](#session-output)).
 - The `--csv` / `--ts-csv` / `--export-*` / `--metadata` / `--rollcheck` flags cannot be combined with `--session-*` flags.

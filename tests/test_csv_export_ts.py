@@ -79,8 +79,8 @@ def _clean_plain_data(temp_data_dir):
 def _metadata_json(temp_data_dir):
     """Write a minimal metadata.json for @ES so the TS export skips regeneration.
 
-    The TS CSV bar stamps default to UTC, so the UTC clock-time assertions in
-    these tests are unaffected by exchange_timezone; "UTC" here only keeps the
+    The exchange timezone is UTC here, so the default exchange-local TS CSV
+    stamps equal the UTC clock-time assertions; "UTC" also keeps the
     attributes.ini SESSION columns on the UTC clock.
     """
     metadata = {
@@ -507,9 +507,9 @@ class TestExportTsCsv:
         assert output.exists()
         lines = output.read_text(encoding="utf-8").splitlines()
         assert len(lines) == len(df) + 1
-        # Bar stamps default to UTC; the found @MNG=11INC entry supplies
-        # America/Chicago only for the attributes.ini session columns.
-        assert lines[1].split(",")[1] == "09:30"
+        # Bar stamps default to exchange-local; the found @MNG=11INC entry supplies
+        # America/Chicago, so 09:30 UTC on 2024-01-15 (CST, UTC-6) is written as 03:30.
+        assert lines[1].split(",")[1] == "03:30"
 
         rows = _read_ts_ini(temp_data_dir)
         assert rows["MNG=11ORC_ts"]["DESCRIPTION"] == "Micro Henry Hub 11INC"
@@ -551,7 +551,7 @@ class TestExportTsCsv:
                 .read_text(encoding="utf-8")
                 .splitlines()
             )
-            assert lines[1].split(",")[1] == "09:30"
+            assert lines[1].split(",")[1] == "03:30"
             rows = _read_ts_ini(temp_data_dir)
             assert rows["MNG=106XC_ts"]["DESCRIPTION"] == "Micro Henry Hub 11INC"
 

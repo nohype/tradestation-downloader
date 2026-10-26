@@ -16,7 +16,7 @@ Supersedes, for the output time convention only, in `docs/plans/SESSIONS_PLAN.md
 
 **Out of scope**
 - Base download, storage, and naming (`output_path` is unchanged; `SYMBOL_index_1_Nmin_session.parquet`).
-- `convert_df_timezone` itself (`tradestation/metadata.py:58-72`). It stays as is for CSV and `metadata.json`. Its silent repeated-hour merge is recorded as risk R-A, not fixed here. CSV: plain CSV was never converted; TS CSV defaults to UTC (`ts_csv_time_basis`), see `CSV_DST_FIX_PLAN.md`.
+- `convert_df_timezone` itself (`tradestation/metadata.py:58-72`). It stays as is for CSV and `metadata.json`. Its silent repeated-hour merge is recorded as risk R-A, not fixed here. CSV: plain CSV was never converted; TS CSV defaults to exchange-local (`ts_csv_time_basis`); `utc` remains available, see `CSV_DST_FIX_PLAN.md`.
 - `end_of_session` (still parsed and stored, never applied).
 - Holiday logic; CSV or TS-CSV session output (still an error).
 - `sessions.py` (the occurrence model stays naive exchange-local).
@@ -288,7 +288,7 @@ Role: `implementer` = narrow and mechanical; `subagent_general` = needs judgemen
 
 | # | Risk | Impact | Mitigation |
 |---|---|---|---|
-| R-A | `convert_df_timezone` silently merges the repeated hour (`metadata.py:64,70`). It is still used by `csv_export.py:189` (CSV and TS-CSV output). | CSV output on DST-hour bars would merge. Latent: 0 bars in DST hours in current data (2.4). | Out of scope here; record as a follow-up for CSV exports. Update: only the TS CSV `local` basis uses it now; TS CSV defaults to UTC (`ts_csv_time_basis`), see `CSV_DST_FIX_PLAN.md`. |
+| R-A | `convert_df_timezone` silently merges the repeated hour (`metadata.py:64,70`). It is still used by `csv_export.py:189` (CSV and TS-CSV output). | CSV output on DST-hour bars would merge. Latent: 0 bars in DST hours in current data (2.4). | Out of scope here; record as a follow-up for CSV exports. Update: only the TS CSV `local` basis uses it now; TS CSV defaults to exchange-local (`ts_csv_time_basis`); `utc` remains available, see `CSV_DST_FIX_PLAN.md`. |
 | R-B | Assumes minute-aligned offset changes and at most one offset change per occurrence (occurrences are at most one week). | Wrong edges only if a zone breaks these rules. | Docstring assumption in `repeat_instant_utc`; EXCHANGE_TIMEZONES zones satisfy it. |
 | R-C | A boundary in the DST hour fails the whole symbol's session export on that date (e.g. a 02:30 start). | Export failure by design. | Documented; the user's rule. |
 | R-D | Performance (5.4). | Possible slowdown from per-occurrence localisation. | Measured in 5.4; caching is the fallback. |

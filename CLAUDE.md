@@ -146,6 +146,7 @@ interval: 1                  # 1-1440 minutes
 unit: "Minute"
 storage_format: "single"     # single | daily | monthly (Parquet layout)
 output_formats: ["parquet"]  # parquet | csv | ts_csv
+ts_csv_time_basis: "local"   # _ts.txt stamps: local (default) | utc
 compression: "zstd"
 rate_limit_delay: 0.2
 max_retries: 3
@@ -154,7 +155,7 @@ categories: []               # used with --all-categories
 # session:                   # optional; see "Session output"
 ```
 
-Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start_date`, `symbols`, `categories`, `storage_format`, `compression`, `output_formats`, `interval`, `unit`, `max_bars_per_request`, `rate_limit_delay`, `max_retries`, `session`. Workers and the datetime-index flag are CLI-only (`-w`, `--no-datetime-index`).
+Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start_date`, `symbols`, `categories`, `storage_format`, `compression`, `output_formats`, `interval`, `unit`, `max_bars_per_request`, `rate_limit_delay`, `max_retries`, `session`, `ts_csv_time_basis`. Workers and the datetime-index flag are CLI-only (`-w`, `--no-datetime-index`).
 
 ## Session output
 
@@ -170,7 +171,7 @@ Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start
 
 ## Key Classes
 
-- `StorageFormat`, `OutputFormat`, `Compression` (Enums, models.py)
+- `StorageFormat`, `OutputFormat`, `Compression`, `TsCsvTimeBasis` (Enums, models.py)
 - `DownloadConfig`, `SessionSettings` (dataclasses, models.py)
 - `SessionInterval`, `SessionDefinition`, `Occurrence`, `SessionError` (sessions.py)
 - `ConfigurationError` (config.py)
@@ -183,5 +184,6 @@ Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start
 
 - **`--interval N` writes a separate store.** `bar_tag()` / `store_folder()` in storage.py give each bar size its own file or folder (`@ES_index_1_5min...`); the base key (interval 1, Minute) keeps the legacy untagged/`_1min` names. No separate `data_dir` is needed.
 - **Bar timestamps are bar END** (see Session output).
+- **`_ts.txt` time basis:** the TradeStation ASCII export writes exchange-local stamps by default (`ts_csv_time_basis: local`); `utc` is the alternative. The plain `.txt` export is always UTC, and `attributes.ini` SESSION columns are always exchange-local.
 - **Config keys vs CLI flags:** there is no `max_workers` config key; `-w` is the only way to set workers.
 - The `plain_data/` directory is a sibling of `data_dir`, not inside it.

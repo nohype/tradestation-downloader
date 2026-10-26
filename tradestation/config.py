@@ -152,8 +152,8 @@ def _parse_config(data: dict) -> DownloadConfig:
     except ValueError as e:
         raise ConfigurationError(str(e)) from e
 
-    # Parse ts_csv_time_basis (empty/missing defaults to UTC)
-    ts_csv_time_basis_str = data.get("ts_csv_time_basis") or "utc"
+    # Parse ts_csv_time_basis (empty/missing defaults to local)
+    ts_csv_time_basis_str = data.get("ts_csv_time_basis") or "local"
     try:
         ts_csv_time_basis = TsCsvTimeBasis.from_string(ts_csv_time_basis_str)
     except ValueError as e:
@@ -299,8 +299,9 @@ output_formats:
   - "parquet"
 
 # Time basis for ts_csv (*_ts.txt) bar timestamps (CLI flag: --ts-csv-time-basis {{utc,local}})
-# "utc" keeps UTC stamps (default); "local" writes exchange-local time (legacy; DST fall-back repeats an hour)
-ts_csv_time_basis: "utc"
+# "local" writes exchange-local time (default, TradeStation ASCII spec; DST fall-back repeats an hour)
+# "utc" writes UTC stamps
+ts_csv_time_basis: "local"
 
 # Compression Algorithm
 # "zstd"   - Best compression ratio, good speed (recommended)

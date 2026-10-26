@@ -65,6 +65,12 @@ class TestTsCsvTimeBasis:
         with pytest.raises(ValueError, match="Invalid ts_csv_time_basis"):
             TsCsvTimeBasis.from_string("bogus")
 
+    def test_download_config_default_is_local(self):
+        from tradestation.models import DownloadConfig, TsCsvTimeBasis
+
+        config = DownloadConfig(client_id="id", client_secret="secret", refresh_token="token")
+        assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
+
 
 class TestDownloadConfig:
     """Tests for DownloadConfig dataclass."""

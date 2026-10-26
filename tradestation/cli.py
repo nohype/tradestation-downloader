@@ -145,8 +145,8 @@ Examples:
         choices=["utc", "local"],
         metavar="BASIS",
         default=None,
-        help="Time basis for TradeStation _ts.txt bar stamps: utc (default, UTC) "
-             "or local (exchange wall-clock; repeated fall-back hour duplicated). "
+        help="Time basis for TradeStation _ts.txt bar stamps: local (default, exchange "
+             "wall-clock; repeated fall-back hour duplicated) or utc (UTC). "
              "Applies only to ts_csv output; overrides ts_csv_time_basis in config",
     )
     parser.add_argument(

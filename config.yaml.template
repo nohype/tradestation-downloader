@@ -32,8 +32,9 @@ output_formats:
   - "parquet"
 
 # Time basis for ts_csv (*_ts.txt) bar timestamps (CLI flag: --ts-csv-time-basis {utc,local})
-# "utc" keeps UTC stamps (default); "local" writes exchange-local time (legacy; DST fall-back repeats an hour)
-ts_csv_time_basis: "utc"
+# "local" writes exchange-local time (default, TradeStation ASCII spec; DST fall-back repeats an hour)
+# "utc" writes UTC stamps
+ts_csv_time_basis: "local"
 
 # Compression Algorithm
 #   "zstd"   - Best compression ratio, good speed (recommended)

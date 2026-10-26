@@ -63,8 +63,8 @@ class OutputFormat(Enum):
 class TsCsvTimeBasis(Enum):
     """Time basis for TradeStation ASCII (_ts.txt) bar timestamps."""
 
-    UTC = "utc"      # UTC naive stamps (default), like base 1-minute data
-    LOCAL = "local"  # Exchange-local naive stamps (legacy behaviour)
+    UTC = "utc"      # UTC naive stamps, like base 1-minute data
+    LOCAL = "local"  # Exchange-local naive stamps (default, TradeStation ASCII spec)
 
     @classmethod
     def from_string(cls, value: str) -> "TsCsvTimeBasis":
@@ -127,7 +127,7 @@ class DownloadConfig:
     # --rollcheck: roll when the front contract's expiration/first-notice is within N days
     roll_days: int = 6
     output_formats: list[OutputFormat] = field(default_factory=lambda: [OutputFormat.PARQUET])
-    ts_csv_time_basis: TsCsvTimeBasis = TsCsvTimeBasis.UTC
+    ts_csv_time_basis: TsCsvTimeBasis = TsCsvTimeBasis.LOCAL
     config_path: str | None = None
     session: SessionSettings | None = None
 

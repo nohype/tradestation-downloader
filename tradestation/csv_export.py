@@ -155,9 +155,9 @@ def run_export_ts_csv(
 ) -> int:
     """Export to TradeStation third-party ASCII format (_ts.txt). Returns 0 success, 1 error.
 
-    Bar Date/Time stamps are UTC naive by default (``ts_csv_time_basis: utc``).
-    With basis ``local`` they are written in the exchange wall-clock time
-    (legacy behaviour; a repeated fall-back hour appears twice). The
+    Bar Date/Time stamps are exchange wall-clock time by default
+    (``ts_csv_time_basis: local``, TradeStation ASCII spec); a repeated
+    fall-back hour appears twice. With basis ``utc`` they are UTC naive. The
     ``attributes.ini`` SESSION columns are always computed from the
     exchange-local frame in both bases; a row per exported symbol is upserted
     into plain_data/attributes.ini. metadata.json is regenerated automatically

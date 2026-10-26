@@ -5,12 +5,10 @@ Covers docs/plans/completed/CSV_DST_FIX_PLAN.md section 4 subtask 1.1:
 - P1-P3, G1: plain CSV (.txt) stays UTC and attributes.ini SESSION times stay
   exchange-local. These are characterisation tests; they are green on current
   code by design (D1, D3).
-- T1-T4: TS CSV (_ts.txt) bar stamps are UTC under the default
-  ``ts_csv_time_basis`` ("utc"). Red on current code, which converts to
-  exchange-local unconditionally (D2, D11).
-- L1-L2: ``ts_csv_time_basis: local`` reproduces today's exchange-local output
-  byte-for-byte. Green now only because the config key is ignored and the only
-  implemented path is the local one.
+- T1-T4: TS CSV (_ts.txt) bar stamps are exchange-local under the default
+  ``ts_csv_time_basis`` ("local", TradeStation ASCII spec; D2, D11).
+- U1-U3: ``ts_csv_time_basis: utc`` writes UTC stamps with no duplicates.
+- L1-L2: explicit ``ts_csv_time_basis: local`` writes the exchange-local output.
 """
 
 import importlib
@@ -160,8 +158,12 @@ def _read_stamps(path):
     return stamps
 
 
-def _expected_stamps(dates):
-    return [ts.strftime("%m/%d/%Y %H:%M") for ts in pd.to_datetime(dates)]
+def _expected_stamps(dates, tz=None):
+    """Expected 'MM/DD/YYYY HH:MM' stamps for UTC ``dates``, optionally shifted to ``tz``."""
+    index = pd.to_datetime(dates)
+    if tz is not None:
+        index = index.tz_localize("UTC").tz_convert(tz)
+    return [ts.strftime("%m/%d/%Y %H:%M") for ts in index]
 
 
 def _read_ini_rows(temp_data_dir):
@@ -230,22 +232,20 @@ class TestAttributesSessionLocal:
         assert row["SESSION 1 END TIME"] == "1500"
 
 
-class TestTsCsvDefaultUtcBasis:
-    """T1-T4: the default ts_csv_time_basis is utc (D2). Red on current code."""
+class TestTsCsvDefaultLocalBasis:
+    """T1-T4: the default ts_csv_time_basis is local (exchange wall clock, D2)."""
 
-    def test_ts_csv_default_stamps_are_utc_across_fall_back(self, temp_data_dir):
-        """T1: with no config key, _ts.txt stamps equal the UTC input."""
+    def test_ts_csv_default_stamps_are_local_across_fall_back(self, temp_data_dir):
+        """T1: with no config key, _ts.txt stamps are the exchange-local time of the input."""
         dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
         _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
 
         assert _run_ts_export(temp_data_dir) == 0
 
-        assert _read_stamps(_ts_path(temp_data_dir)) == _expected_stamps(dates)
+        assert _read_stamps(_ts_path(temp_data_dir)) == _expected_stamps(dates, _EXCHANGE_TZ)
 
-    def test_ts_csv_default_has_no_duplicate_stamps_across_fall_back(
-        self, temp_data_dir
-    ):
-        """T2: the UTC basis cannot produce duplicate stamps across the fold."""
+    def test_ts_csv_default_repeats_fall_back_hour(self, temp_data_dir):
+        """T2: the local default writes the repeated 01:00-01:59 hour twice (format limit)."""
         dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
         _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
 
@@ -253,23 +253,64 @@ class TestTsCsvDefaultUtcBasis:
 
         stamps = _read_stamps(_ts_path(temp_data_dir))
         assert len(stamps) == FALL_BACK_ROWS
-        assert len(set(stamps)) == FALL_BACK_ROWS
+        assert len(stamps) - len(set(stamps)) == FALL_BACK_DUPLICATES
 
-    def test_ts_csv_default_stamps_are_utc_across_spring_forward(self, temp_data_dir):
-        """T3: 06:58-09:02 UTC on 2024-03-10 is written verbatim."""
+    def test_ts_csv_default_stamps_are_local_across_spring_forward(self, temp_data_dir):
+        """T3: 06:58-09:02 UTC on 2024-03-10 is written as 00:58-04:02 local (no 02:xx)."""
         dates = _minute_range(SPRING_FORWARD_START, SPRING_FORWARD_END)
         _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
 
         assert _run_ts_export(temp_data_dir) == 0
 
-        assert _read_stamps(_ts_path(temp_data_dir)) == _expected_stamps(dates)
+        assert _read_stamps(_ts_path(temp_data_dir)) == _expected_stamps(dates, _EXCHANGE_TZ)
 
     def test_ts_csv_default_round_trips_through_parse_ts_csv(self, temp_data_dir):
-        """T4: parse_ts_csv (no timezone) returns the original UTC datetimes."""
-        dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
+        """T4: parse_ts_csv with the exchange timezone returns the original UTC datetimes.
+
+        Spring-forward input only: a repeated fall-back hour makes the local
+        stamps ambiguous, and parse_ts_csv raises on them.
+        """
+        dates = _minute_range(SPRING_FORWARD_START, SPRING_FORWARD_END)
         _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
 
         assert _run_ts_export(temp_data_dir) == 0
+
+        parsed = parse_ts_csv(_ts_path(temp_data_dir), timezone=_EXCHANGE_TZ)
+        assert parsed is not None
+        assert list(parsed["datetime"]) == list(pd.to_datetime(dates))
+
+
+class TestTsCsvExplicitUtcBasis:
+    """U1-U3: ts_csv_time_basis: utc writes UTC stamps with no duplicates (D2)."""
+
+    def test_ts_csv_utc_basis_stamps_are_utc_across_fall_back(self, temp_data_dir):
+        """U1: with basis utc, _ts.txt stamps equal the UTC input."""
+        dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
+        _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
+
+        assert _run_ts_export(temp_data_dir, ts_csv_time_basis="utc") == 0
+
+        assert _read_stamps(_ts_path(temp_data_dir)) == _expected_stamps(dates)
+
+    def test_ts_csv_utc_basis_has_no_duplicate_stamps_across_fall_back(
+        self, temp_data_dir
+    ):
+        """U2: the UTC basis cannot produce duplicate stamps across the fold."""
+        dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
+        _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
+
+        assert _run_ts_export(temp_data_dir, ts_csv_time_basis="utc") == 0
+
+        stamps = _read_stamps(_ts_path(temp_data_dir))
+        assert len(stamps) == FALL_BACK_ROWS
+        assert len(set(stamps)) == FALL_BACK_ROWS
+
+    def test_ts_csv_utc_basis_round_trips_through_parse_ts_csv(self, temp_data_dir):
+        """U3: parse_ts_csv (no timezone) returns the original UTC datetimes."""
+        dates = _minute_range(FALL_BACK_START, FALL_BACK_END)
+        _save_symbol(temp_data_dir, _SYMBOL, _make_df(dates))
+
+        assert _run_ts_export(temp_data_dir, ts_csv_time_basis="utc") == 0
 
         parsed = parse_ts_csv(_ts_path(temp_data_dir))
         assert parsed is not None
@@ -277,7 +318,7 @@ class TestTsCsvDefaultUtcBasis:
 
 
 class TestTsCsvLocalBasis:
-    """L1-L2: ts_csv_time_basis: local reproduces the legacy output (D2)."""
+    """L1-L2: explicit ts_csv_time_basis: local writes the exchange-local output (D2)."""
 
     def test_ts_csv_local_basis_keeps_duplicates_across_fall_back(self, temp_data_dir):
         """L1: local stamps repeat 01:00-01:59; 60 duplicate stamps in total."""

@@ -149,10 +149,10 @@ def build_ts_csv_output(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 def parse_ts_csv(path: Path, timezone: str | None = None) -> pd.DataFrame | None:
     """Parse a TradeStation ASCII .txt file back into the internal DataFrame format.
 
-    Bar stamps are UTC naive by default (``ts_csv_time_basis: utc``). If
-    ``timezone`` is supplied the stamps are treated as exchange-local and
-    converted to UTC (legacy ``local`` files); ``tz_localize`` uses its
-    default ``ambiguous="raise"``, so repeated fall-back hour stamps raise.
+    Bar stamps are exchange-local for the default ``ts_csv_time_basis: local``
+    output: pass ``timezone`` to convert them to UTC. Without ``timezone`` the
+    stamps are returned as read (``utc`` files). ``tz_localize`` uses its default
+    ``ambiguous="raise"``, so repeated fall-back hour stamps raise.
     """
     if not path.exists():
         return None
