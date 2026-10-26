@@ -23,13 +23,17 @@ _TAG_SUFFIX = re.compile(
 
 
 def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.DataFrame:
-    """Prepare DataFrame for storage (ensure datetime, sort, dedupe, optionally set index)."""
+    """Prepare DataFrame for storage (UTC-naive datetime64[ns], sort, dedupe, optionally set index).
+
+    The ns unit is explicit because pandas 3 infers microseconds from strings and datetimes.
+    """
     df = df.copy()
 
     # Handle case where datetime is already the index (loaded from parquet with datetime_index=True)
     if "datetime" not in df.columns and isinstance(df.index, pd.DatetimeIndex):
         if df.index.tz is not None:
             df.index = df.index.tz_convert(None)
+        df.index = df.index.as_unit("ns")
         df = df.sort_index()
         df = df[~df.index.duplicated(keep="last")]
         if not datetime_index:
@@ -40,6 +44,7 @@ def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.Data
     df["datetime"] = pd.to_datetime(df["datetime"])
     if df["datetime"].dt.tz is not None:
         df["datetime"] = df["datetime"].dt.tz_convert(None)
+    df["datetime"] = df["datetime"].dt.as_unit("ns")
     df = df.sort_values("datetime")
     df = df.drop_duplicates(subset=["datetime"], keep="last")
     df = df.set_index("datetime") if datetime_index else df.reset_index(drop=True)
@@ -296,9 +301,7 @@ class DailyPartitionedStorage(StorageBackend):
             # If partition exists, merge with existing data
             if filepath.exists():
                 try:
-                    existing = pd.read_parquet(filepath)
-                    if isinstance(existing.index, pd.DatetimeIndex):
-                        existing = existing.reset_index(names=["datetime"])
+                    existing = _prepare_dataframe(pd.read_parquet(filepath), datetime_index=False)
                     merged = pd.concat([existing, group], ignore_index=True)
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged
@@ -408,9 +411,7 @@ class MonthlyPartitionedStorage(StorageBackend):
             # If partition exists, merge with existing data
             if filepath.exists():
                 try:
-                    existing = pd.read_parquet(filepath)
-                    if isinstance(existing.index, pd.DatetimeIndex):
-                        existing = existing.reset_index(names=["datetime"])
+                    existing = _prepare_dataframe(pd.read_parquet(filepath), datetime_index=False)
                     merged = pd.concat([existing, group], ignore_index=True)
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged

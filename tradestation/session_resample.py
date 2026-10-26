@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import pytz
 
 from .downloader import _OUTPUT_COLUMNS
 from .sessions import SessionError, expand_occurrences, resolve_session
@@ -42,7 +41,7 @@ def boundary_utc(moment: datetime, tz: str, role: str) -> pd.Timestamp:
     """
     try:
         stamp = pd.Timestamp(moment).tz_localize(tz, ambiguous="raise", nonexistent="raise")
-    except (ValueError, pytz.exceptions.InvalidTimeError) as exc:
+    except ValueError as exc:
         raise SessionError(
             f"session {role} {moment:%Y-%m-%d %H:%M} is ambiguous or nonexistent "
             f"in {tz} (DST transition)"
@@ -141,7 +140,7 @@ def _write_session_parquet(
 ) -> None:
     """Write a session file. df index is UTC naive; tz is the exchange zone
     that defined the session wall clock, recorded as `exchange_timezone`."""
-    table = pa.Table.from_pandas(df, preserve_index=True)
+    table = pa.Table.from_pandas(df.set_axis(df.index.as_unit("ns")), preserve_index=True)
     metadata = dict(table.schema.metadata or {})
     metadata[b"exchange_timezone"] = tz.encode()
     metadata[b"session_source"] = source.encode()

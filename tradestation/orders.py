@@ -310,7 +310,7 @@ def _orders_to_dataframe(orders: list[dict]) -> pd.DataFrame:
 
     ``datetime`` = ``ClosedDateTime`` if present else ``OpenedDateTime``.
     DATETIME_COLUMNS are parsed via ``pd.to_datetime(..., utc=True,
-    errors="coerce").dt.tz_convert(None)``; non-empty raw values that coerce to
+    errors="coerce").dt.tz_convert(None).dt.as_unit("ns")``; non-empty raw values that coerce to
     NaT log a warning naming the OrderID and keep the row. NESTED_COLUMNS and
     any dict/list-typed extra fields are serialized to compact JSON; absent
     values stay null. Every non-datetime column is cast to ``pd.StringDtype()``
@@ -341,9 +341,7 @@ def _orders_to_dataframe(orders: list[dict]) -> pd.DataFrame:
 
     for col in DATETIME_COLUMNS:
         raw = df[col]
-        converted = pd.to_datetime(raw, utc=True, errors="coerce")
-        if converted.dt.tz is not None:
-            converted = converted.dt.tz_convert(None)
+        converted = pd.to_datetime(raw, utc=True, errors="coerce").dt.tz_convert(None).dt.as_unit("ns")
         bad = converted.isna() & raw.notna() & (raw != "")
         for idx in df.index[bad]:
             logger.warning(
