@@ -216,3 +216,107 @@ class TestNanosecondStoreCompatibility:
         assert loaded.index.dtype == "datetime64[ns]"
         assert loaded.index.tolist() == pd.to_datetime(STAMPS + NEW_STAMPS).tolist()
         assert pq.read_schema(legacy).field("datetime").type == pa.timestamp("ns")
+
+
+class TestTimezoneAwareAppend:
+    """append() accepts tz-aware input: it is converted to UTC-naive ns before merging."""
+
+    @pytest.mark.parametrize("cls", [SingleFileStorage, DailyPartitionedStorage, MonthlyPartitionedStorage])
+    def test_tz_aware_append_converts_to_utc_naive_ns(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir)
+        storage.save("ES", create_sample_df(STAMPS))
+
+        aware = create_sample_df(NEW_STAMPS)
+        aware["datetime"] = aware["datetime"].dt.tz_localize("UTC").dt.tz_convert("America/Chicago")
+        assert aware["datetime"].dt.tz is not None
+
+        storage.append("ES", aware)
+        loaded = storage.load("ES")
+
+        assert loaded.index.dtype == "datetime64[ns]"
+        assert loaded.index.tz is None
+        assert loaded.index.tolist() == pd.to_datetime(STAMPS + NEW_STAMPS).tolist()
+
+
+ALL_BACKENDS = [SingleFileStorage, DailyPartitionedStorage, MonthlyPartitionedStorage]
+
+
+def _snapshot(root):
+    """Map of every file under root to its bytes."""
+    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+class TestEmptyAppend:
+    """An empty frame passed to append() is a no-op on every backend."""
+
+    @pytest.mark.parametrize("cls", ALL_BACKENDS)
+    def test_empty_append_to_missing_store_writes_nothing(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir)
+        storage.append("ES", pd.DataFrame())
+        assert storage.load("ES") is None
+        assert _snapshot(temp_data_dir) == {}
+
+    @pytest.mark.parametrize("cls", ALL_BACKENDS)
+    def test_empty_append_leaves_existing_store_unchanged(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir)
+        storage.save("ES", create_sample_df(STAMPS))
+        before = _snapshot(temp_data_dir)
+        assert before
+
+        storage.append("ES", pd.DataFrame())
+
+        assert _snapshot(temp_data_dir) == before
+
+    @pytest.mark.parametrize("cls", ALL_BACKENDS)
+    def test_empty_schema_append_leaves_existing_store_unchanged(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir)
+        storage.save("ES", create_sample_df(STAMPS))
+        before = _snapshot(temp_data_dir)
+
+        storage.append("ES", create_sample_df([]))
+
+        assert _snapshot(temp_data_dir) == before
+
+
+class TestUnnamedDatetimeIndex:
+    """A frame whose index is an unnamed DatetimeIndex stores its index as a 'datetime' column."""
+
+    @pytest.mark.parametrize("cls", ALL_BACKENDS)
+    def test_save_unnamed_index_with_datetime_index_false(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir, datetime_index=False)
+        df = create_sample_df(STAMPS).set_index("datetime")
+        df.index.name = None
+
+        storage.save("ES", df)
+        loaded = storage.load("ES")
+
+        assert loaded is not None
+        assert "datetime" in loaded.columns
+        assert "index" not in loaded.columns
+        assert loaded["datetime"].tolist() == pd.to_datetime(STAMPS).tolist()
+
+    @pytest.mark.parametrize("cls", [SingleFileStorage, DailyPartitionedStorage, MonthlyPartitionedStorage])
+    def test_save_unnamed_index_with_datetime_index_true_keeps_datetime_name(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir, datetime_index=True)
+        df = create_sample_df(STAMPS).set_index("datetime")
+        df.index.name = None
+
+        storage.save("ES", df)
+        loaded = storage.load("ES")
+
+        assert loaded.index.name == "datetime"
+        assert loaded.index.tolist() == pd.to_datetime(STAMPS).tolist()
+
+    @pytest.mark.parametrize("cls", ALL_BACKENDS)
+    def test_append_unnamed_index_with_datetime_index_false(self, temp_data_dir, cls):
+        storage = cls(temp_data_dir, datetime_index=False)
+        storage.save("ES", create_sample_df(STAMPS))
+        df = create_sample_df(NEW_STAMPS).set_index("datetime")
+        df.index.name = None
+
+        storage.append("ES", df)
+        loaded = storage.load("ES")
+
+        assert "datetime" in loaded.columns
+        assert "index" not in loaded.columns
+        assert loaded["datetime"].tolist() == pd.to_datetime(STAMPS + NEW_STAMPS).tolist()

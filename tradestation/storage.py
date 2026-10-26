@@ -36,6 +36,10 @@ def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.Data
         df.index = df.index.as_unit("ns")
         df = df.sort_index()
         df = df[~df.index.duplicated(keep="last")]
+        # An unnamed DatetimeIndex is the datetime: name it so reset_index() yields a
+        # "datetime" column (not "index"). A named index keeps its name.
+        if df.index.name is None:
+            df = df.rename_axis("datetime")
         if not datetime_index:
             df = df.reset_index()
         return df
@@ -156,6 +160,13 @@ class StorageBackend(ABC):
         Default implementation loads all data, merges, and saves.
         Subclasses can override for efficiency.
         """
+        if new_df.empty:
+            return
+        # Normalize new data (tz-aware -> UTC naive, ns) before any comparison or merge
+        if "datetime" not in new_df.columns and isinstance(new_df.index, pd.DatetimeIndex):
+            new_df = new_df.reset_index(names=["datetime"])
+        new_df = _prepare_dataframe(new_df, datetime_index=False)
+
         existing_df = self.load(symbol)
         if existing_df is None or existing_df.empty:
             self.save(symbol, new_df)
@@ -164,8 +175,6 @@ class StorageBackend(ABC):
         # Ensure datetime is a column for merging
         if "datetime" not in existing_df.columns and isinstance(existing_df.index, pd.DatetimeIndex):
             existing_df = existing_df.reset_index(names=["datetime"])
-        if "datetime" not in new_df.columns and isinstance(new_df.index, pd.DatetimeIndex):
-            new_df = new_df.reset_index(names=["datetime"])
 
         merged = pd.concat([existing_df, new_df], ignore_index=True)
         merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
@@ -291,9 +300,9 @@ class DailyPartitionedStorage(StorageBackend):
 
     def append(self, symbol: str, new_df: pd.DataFrame) -> None:
         """Append new data by only updating affected partitions."""
-        new_df = _prepare_dataframe(new_df, datetime_index=False)
         if new_df.empty:
-            return
+            return  # before normalization: an empty frame has no datetime column to prepare
+        new_df = _prepare_dataframe(new_df, datetime_index=False)
 
         for date, group in new_df.groupby(new_df["datetime"].dt.date):
             filepath = self._get_partition_path(symbol, datetime.combine(date, datetime.min.time()))
@@ -401,9 +410,9 @@ class MonthlyPartitionedStorage(StorageBackend):
 
     def append(self, symbol: str, new_df: pd.DataFrame) -> None:
         """Append new data by only updating affected partitions."""
-        new_df = _prepare_dataframe(new_df, datetime_index=False)
         if new_df.empty:
-            return
+            return  # before normalization: an empty frame has no datetime column to prepare
+        new_df = _prepare_dataframe(new_df, datetime_index=False)
 
         for period, group in new_df.groupby(new_df["datetime"].dt.to_period("M")):
             filepath = self._get_partition_path(symbol, period.to_timestamp())

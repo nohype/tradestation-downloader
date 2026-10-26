@@ -13,6 +13,7 @@ from tradestation.auth import AuthenticationError
 from tradestation.models import DownloadConfig
 from tradestation.orders import (
     BASE_URL,
+    DATETIME_COLUMNS,
     ORDER_COLUMNS,
     PAGE_SIZE,
     AccountResolutionError,
@@ -1479,3 +1480,24 @@ class TestRunOrdersFailures:
                 full=False, include_open=False,
                 output_path=tmp_path / "out.csv",
             )
+
+
+class TestLoadCacheTimestampUnit:
+    """_load_cache normalizes datetime columns to ns even when the parquet stores us."""
+
+    def test_cache_with_us_timestamps_loads_as_ns(self, tmp_path):
+        """A us-unit orders.parquet loads with every datetime column in datetime64[ns]."""
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        df = _orders_to_dataframe([_order()])
+        for col in DATETIME_COLUMNS:
+            df[col] = df[col].dt.as_unit("us")
+        df.to_parquet(cache_dir / "orders.parquet", index=False)
+        assert pd.read_parquet(cache_dir / "orders.parquet")["ClosedDateTime"].dtype == "datetime64[us]"
+
+        loaded = _load_cache(cache_dir)
+
+        for col in DATETIME_COLUMNS:
+            assert loaded[col].dtype == "datetime64[ns]", col
+        assert loaded.loc[0, "ClosedDateTime"] == pd.Timestamp("2024-01-15 15:00:00")
+        assert loaded.loc[0, "datetime"] == pd.Timestamp("2024-01-15 15:00:00")

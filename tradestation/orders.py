@@ -375,7 +375,12 @@ def _load_cache(cache_dir: Path) -> pd.DataFrame:
     if not path.exists():
         return _empty_orders_dataframe()
     try:
-        return pd.read_parquet(path)
+        df = pd.read_parquet(path)
+        # pandas 3 may read us-unit timestamps; normalize so concat with ns data never upcasts
+        for col in DATETIME_COLUMNS:
+            if col in df.columns:
+                df[col] = df[col].dt.as_unit("ns")
+        return df
     except Exception as e:
         raise OrdersError(
             f"Order cache {path} is unreadable; rerun with --full to rebuild ({e})"
