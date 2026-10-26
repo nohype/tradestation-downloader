@@ -661,7 +661,7 @@ def run_download(args: argparse.Namespace) -> int:
         config.compression = Compression.from_string(args.compression)
 
     # Override TS CSV time basis if provided
-    if getattr(args, "ts_csv_time_basis", None):
+    if args.ts_csv_time_basis:
         config.ts_csv_time_basis = TsCsvTimeBasis.from_string(args.ts_csv_time_basis)
 
     # Override interval if provided

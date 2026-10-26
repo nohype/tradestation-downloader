@@ -44,6 +44,7 @@ def _args(**overrides):
         "parquet": False,
         "csv_output": False,
         "ts_csv_output": False,
+        "ts_csv_time_basis": None,
         "interval": None,
         "no_datetime_index": False,
         "workers": 4,
