@@ -49,6 +49,14 @@ rate_limit_delay: 0.2        # Seconds between API requests
 max_retries: 3               # Retries on failed requests
 # Parallel download workers: CLI flag -w/--workers (default 4); not a config key.
 
+# Archive Retention
+# Every replacement download preserves the prior generation under
+# data/.archive/<store>/<timestamp>/ before publishing the new snapshot.
+# archive_retention controls how many past generations are kept per store.
+#   2 (default) - keep the two most recent archives
+#   0           - keep NOTHING: no rollback path exists; dangerous
+archive_retention: 2
+
 # Symbols to Download
 # Comment out symbols you don't need, or add new ones.
 # Symbols marked "# Not Available" have no data on TradeStation.

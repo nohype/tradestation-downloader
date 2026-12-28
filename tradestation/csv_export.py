@@ -85,6 +85,36 @@ def _setup_export(
         print(msg, file=sys.stderr)
         return None
 
+    # Snapshot-consistency gate (plan Step 8): a store flagged mixed_tail is
+    # internally inconsistent — neither a coherent pre- nor post-roll
+    # generation — so exporting it propagates the corruption downstream. The
+    # gate keys off the persistent sidecar flag, so the exclusion survives
+    # across runs until a successful publish clears it. Ordinary failures do
+    # NOT block export: a stale-but-coherent store is still valid data.
+    from .sidecar import load_sidecar
+
+    exportable = []
+    for symbol in targets:
+        sidecar = load_sidecar(storage, symbol)
+        if sidecar is not None and sidecar.mixed_tail:
+            msg = (
+                f"export of {symbol} suppressed: store is flagged mixed_tail "
+                "(appended bars from a post-roll generation sit on pre-roll "
+                "history) — resolve it with `tradestation-download -s "
+                f"{symbol} --full` or remove it from config"
+            )
+            logger.error(msg)
+            print(msg, file=sys.stderr)
+            continue
+        exportable.append(symbol)
+    targets = exportable
+
+    if not targets:
+        msg = f"No exportable symbols remain after the mixed-tail gate in {data_dir}"
+        logger.error(msg)
+        print(msg, file=sys.stderr)
+        return None
+
     output_dir = data_dir.parent / "plain_data"
     output_dir.mkdir(parents=True, exist_ok=True)
 

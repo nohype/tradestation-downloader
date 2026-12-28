@@ -1,7 +1,5 @@
 """Red-phase tests for the new up/down volume and tick fields in _bars_to_dataframe."""
 
-from datetime import datetime
-
 import pandas as pd
 import pandas.api.types as ptypes
 
@@ -46,8 +44,6 @@ SAMPLE_BARS = [
     },
 ]
 
-START_DATE = datetime(2025, 1, 1)
-
 BASE_COLUMNS = ["datetime", "open", "high", "low", "close", "volume"]
 NEW_COLUMNS = ["up_volume", "down_volume", "up_ticks", "down_ticks"]
 DATA_COLUMNS = ["open_interest", "total_ticks"]
@@ -59,14 +55,14 @@ class TestBarsToDataFrameVolumeFields:
 
     def test_bars_contain_up_down_volume(self):
         """All expected columns, including the new volume/tick fields, are present."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         assert list(df.columns) == EXPECTED_COLUMNS, (
             f"Expected columns {EXPECTED_COLUMNS}, got {list(df.columns)}"
         )
 
     def test_up_down_volume_values_correct(self):
         """The new fields contain the exact sample values from the API response."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         for col in NEW_COLUMNS + ["volume"]:
             assert col in df.columns, f"Missing column: {col}"
         assert df["up_volume"].iloc[0] == 110
@@ -77,7 +73,7 @@ class TestBarsToDataFrameVolumeFields:
 
     def test_volume_still_present(self):
         """Aggregate volume (TotalVolume) is kept when the new fields are added."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         assert "volume" in df.columns, "Aggregate volume column was removed"
         assert df["volume"].iloc[0] == 213, "Aggregate volume value is incorrect"
         for col in NEW_COLUMNS:
@@ -87,13 +83,14 @@ class TestBarsToDataFrameVolumeFields:
 
     def test_up_plus_down_equals_total(self):
         """UpVolume + DownVolume equals TotalVolume for every bar."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         for col in NEW_COLUMNS + ["volume"]:
             assert col in df.columns, f"Missing column: {col}"
         assert (df["up_volume"] + df["down_volume"] == df["volume"]).all()
 
     def test_bars_without_up_down_volume(self):
-        """Missing new fields do not crash and do not create extra columns."""
+        """Missing fields produce all-NA columns — the output schema is FIXED
+        (D12: every chunk normalizes to the same 12 columns and dtypes)."""
         bars = [
             {
                 "High": "6370",
@@ -104,14 +101,18 @@ class TestBarsToDataFrameVolumeFields:
                 "TotalVolume": "213",
             }
         ]
-        df = TradeStationDownloader._bars_to_dataframe(bars, START_DATE)
-        assert list(df.columns) == BASE_COLUMNS, (
-            f"Expected base columns {BASE_COLUMNS}, got {list(df.columns)}"
+        df = TradeStationDownloader._bars_to_dataframe(bars)
+        assert list(df.columns) == EXPECTED_COLUMNS, (
+            f"Expected fixed schema {EXPECTED_COLUMNS}, got {list(df.columns)}"
         )
         for col in NEW_COLUMNS:
-            assert col not in df.columns, (
-                f"Unexpected column {col} when new fields are missing"
+            assert col in df.columns, (
+                f"Missing fixed-schema column {col} when new fields are absent"
             )
+            assert df[col].isna().all(), (
+                f"Column {col} should be all-NA when the field is absent"
+            )
+            assert ptypes.is_numeric_dtype(df[col])
 
         # The output schema must declare the new fields so they are used when provided.
         for col in NEW_COLUMNS:
@@ -121,7 +122,7 @@ class TestBarsToDataFrameVolumeFields:
 
     def test_up_down_volume_numeric_type(self):
         """The new fields are returned as numeric types, not strings."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         for col in NEW_COLUMNS:
             assert col in df.columns, f"Missing column: {col}"
             assert ptypes.is_numeric_dtype(df[col]), (
@@ -134,7 +135,7 @@ class TestBarsToDataFrameDataFields:
 
     def test_data_fields_present_and_ordered(self):
         """The 2 data fields are present and appended after down_ticks."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         assert list(df.columns) == EXPECTED_COLUMNS, (
             f"Expected columns {EXPECTED_COLUMNS}, got {list(df.columns)}"
         )
@@ -142,7 +143,7 @@ class TestBarsToDataFrameDataFields:
 
     def test_data_field_values_correct(self):
         """The 2 new fields contain the exact sample values from the API response."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         for col in DATA_COLUMNS:
             assert col in df.columns, f"Missing column: {col}"
         assert df["open_interest"].iloc[0] == 0
@@ -152,7 +153,7 @@ class TestBarsToDataFrameDataFields:
 
     def test_data_fields_numeric_type(self):
         """The new data fields are returned as numeric types, not strings."""
-        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(SAMPLE_BARS)
         for col in DATA_COLUMNS:
             assert col in df.columns, f"Missing column: {col}"
             assert ptypes.is_numeric_dtype(df[col]), (
@@ -194,7 +195,7 @@ class TestBarsToDataFrameDataFields:
                 "BarStatus": "Closed",
             },
         ]
-        df = TradeStationDownloader._bars_to_dataframe(bars, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(bars)
         for col in DATA_COLUMNS:
             assert col in df.columns, f"Missing column: {col}"
         assert pd.isna(df["open_interest"].iloc[0])
@@ -214,7 +215,7 @@ class TestBarsToDataFrameDataFields:
         assert EXPECTED_COLUMNS[10:] == DATA_COLUMNS
 
     def test_data_fields_missing_do_not_crash(self):
-        """Missing data fields do not crash and do not create extra columns."""
+        """Missing data fields produce all-NA columns — the schema is FIXED (D12)."""
         bars = [
             {
                 "High": "6370",
@@ -229,10 +230,13 @@ class TestBarsToDataFrameDataFields:
                 "DownVolume": 103,
             }
         ]
-        df = TradeStationDownloader._bars_to_dataframe(bars, START_DATE)
+        df = TradeStationDownloader._bars_to_dataframe(bars)
         for col in DATA_COLUMNS:
-            assert col not in df.columns, (
-                f"Unexpected column {col} when data fields are missing"
+            assert col in df.columns, (
+                f"Missing fixed-schema column {col} when data fields are absent"
+            )
+            assert df[col].isna().all(), (
+                f"Column {col} should be all-NA when the field is absent"
             )
             assert col in _OUTPUT_COLUMNS, (
                 f"Expected {col} to be declared in _OUTPUT_COLUMNS"

@@ -1,0 +1,454 @@
+{
+  "probed_at": "2026-12-28T14:15:44.785186+00:00",
+  "symbol": "@ES",
+  "units": {
+    "Minute": [
+      {
+        "firstdate": "2024-10-01T00:00:00Z",
+        "lastdate": "2024-11-01T00:00:00Z",
+        "count": 31731,
+        "first_stamp": "2024-10-01T00:01:00Z",
+        "last_stamp": "2024-11-01T00:00:00Z",
+        "stamps": null,
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      },
+      {
+        "firstdate": "2024-11-01T00:00:00Z",
+        "lastdate": "2024-12-01T00:00:00Z",
+        "count": 28393,
+        "first_stamp": "2024-11-01T00:01:00Z",
+        "last_stamp": "2024-11-29T18:15:00Z",
+        "stamps": null,
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      }
+    ],
+    "Daily": [
+      {
+        "firstdate": "2024-10-01T00:00:00Z",
+        "lastdate": "2024-11-01T00:00:00Z",
+        "count": 24,
+        "first_stamp": "2024-09-30T21:00:00Z",
+        "last_stamp": "2024-10-31T21:00:00Z",
+        "stamps": [
+          "2024-09-30T21:00:00Z",
+          "2024-10-01T21:00:00Z",
+          "2024-10-02T21:00:00Z",
+          "2024-10-03T21:00:00Z",
+          "2024-10-04T21:00:00Z",
+          "2024-10-07T21:00:00Z",
+          "2024-10-08T21:00:00Z",
+          "2024-10-09T21:00:00Z",
+          "2024-10-10T21:00:00Z",
+          "2024-10-11T21:00:00Z",
+          "2024-10-14T21:00:00Z",
+          "2024-10-15T21:00:00Z",
+          "2024-10-16T21:00:00Z",
+          "2024-10-17T21:00:00Z",
+          "2024-10-18T21:00:00Z",
+          "2024-10-21T21:00:00Z",
+          "2024-10-22T21:00:00Z",
+          "2024-10-23T21:00:00Z",
+          "2024-10-24T21:00:00Z",
+          "2024-10-25T21:00:00Z",
+          "2024-10-28T21:00:00Z",
+          "2024-10-29T21:00:00Z",
+          "2024-10-30T21:00:00Z",
+          "2024-10-31T21:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      },
+      {
+        "firstdate": "2024-11-01T00:00:00Z",
+        "lastdate": "2024-12-01T00:00:00Z",
+        "count": 21,
+        "first_stamp": "2024-10-31T21:00:00Z",
+        "last_stamp": "2024-11-29T22:00:00Z",
+        "stamps": [
+          "2024-10-31T21:00:00Z",
+          "2024-11-01T21:00:00Z",
+          "2024-11-04T22:00:00Z",
+          "2024-11-05T22:00:00Z",
+          "2024-11-06T22:00:00Z",
+          "2024-11-07T22:00:00Z",
+          "2024-11-08T22:00:00Z",
+          "2024-11-11T22:00:00Z",
+          "2024-11-12T22:00:00Z",
+          "2024-11-13T22:00:00Z",
+          "2024-11-14T22:00:00Z",
+          "2024-11-15T22:00:00Z",
+          "2024-11-18T22:00:00Z",
+          "2024-11-19T22:00:00Z",
+          "2024-11-20T22:00:00Z",
+          "2024-11-21T22:00:00Z",
+          "2024-11-22T22:00:00Z",
+          "2024-11-25T22:00:00Z",
+          "2024-11-26T22:00:00Z",
+          "2024-11-27T22:00:00Z",
+          "2024-11-29T22:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      }
+    ],
+    "Weekly": [
+      {
+        "firstdate": "2024-10-01T00:00:00Z",
+        "lastdate": "2024-11-01T00:00:00Z",
+        "count": 5,
+        "first_stamp": "2024-10-04T21:00:00Z",
+        "last_stamp": "2024-11-01T21:00:00Z",
+        "stamps": [
+          "2024-10-04T21:00:00Z",
+          "2024-10-11T21:00:00Z",
+          "2024-10-18T21:00:00Z",
+          "2024-10-25T21:00:00Z",
+          "2024-11-01T21:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      },
+      {
+        "firstdate": "2024-11-01T00:00:00Z",
+        "lastdate": "2024-12-01T00:00:00Z",
+        "count": 5,
+        "first_stamp": "2024-11-01T21:00:00Z",
+        "last_stamp": "2024-11-29T22:00:00Z",
+        "stamps": [
+          "2024-11-01T21:00:00Z",
+          "2024-11-08T22:00:00Z",
+          "2024-11-15T22:00:00Z",
+          "2024-11-22T22:00:00Z",
+          "2024-11-29T22:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      }
+    ],
+    "Monthly": [
+      {
+        "firstdate": "2024-10-01T00:00:00Z",
+        "lastdate": "2024-11-01T00:00:00Z",
+        "count": 2,
+        "first_stamp": "2024-09-30T21:00:00Z",
+        "last_stamp": "2024-10-31T21:00:00Z",
+        "stamps": [
+          "2024-09-30T21:00:00Z",
+          "2024-10-31T21:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      },
+      {
+        "firstdate": "2024-11-01T00:00:00Z",
+        "lastdate": "2024-12-01T00:00:00Z",
+        "count": 2,
+        "first_stamp": "2024-10-31T21:00:00Z",
+        "last_stamp": "2024-11-29T22:00:00Z",
+        "stamps": [
+          "2024-10-31T21:00:00Z",
+          "2024-11-29T22:00:00Z"
+        ],
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      }
+    ],
+    "Minute_interval5": [
+      {
+        "firstdate": "2024-10-01T00:00:00Z",
+        "lastdate": "2024-11-01T00:00:00Z",
+        "count": 6348,
+        "first_stamp": "2024-10-01T00:05:00Z",
+        "last_stamp": "2024-11-01T00:00:00Z",
+        "stamps": null,
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      },
+      {
+        "firstdate": "2024-11-01T00:00:00Z",
+        "lastdate": "2024-12-01T00:00:00Z",
+        "count": 5679,
+        "first_stamp": "2024-11-01T00:05:00Z",
+        "last_stamp": "2024-11-29T18:15:00Z",
+        "stamps": null,
+        "bar_statuses_seen": [
+          "Closed"
+        ],
+        "sample_bar_keys": [
+          "BarStatus",
+          "Close",
+          "DownTicks",
+          "DownVolume",
+          "Epoch",
+          "High",
+          "IsEndOfHistory",
+          "IsRealtime",
+          "Low",
+          "Open",
+          "OpenInterest",
+          "TimeStamp",
+          "TotalTicks",
+          "TotalVolume",
+          "UnchangedTicks",
+          "UnchangedVolume",
+          "UpTicks",
+          "UpVolume"
+        ]
+      }
+    ]
+  },
+  "details": {
+    "@NG": {
+      "raw_keys": [
+        "Errors",
+        "Symbols"
+      ],
+      "symbol_returned": "@NG",
+      "has_underlying_field": true,
+      "underlying": "NGG27",
+      "asset_type": "FUTURE",
+      "root": "NG"
+    },
+    "@NG=105XN": {
+      "raw_keys": [
+        "Errors",
+        "Symbols"
+      ],
+      "symbol_returned": "@NG=105XN",
+      "has_underlying_field": false,
+      "underlying": null,
+      "asset_type": "FUTURE",
+      "root": "NG"
+    },
+    "NGF26": {
+      "raw_keys": [
+        "Errors",
+        "Symbols"
+      ],
+      "symbol_returned": "NGF26",
+      "has_underlying_field": false,
+      "underlying": null,
+      "asset_type": "FUTURE",
+      "root": "NG"
+    },
+    "@ES": {
+      "raw_keys": [
+        "Errors",
+        "Symbols"
+      ],
+      "symbol_returned": "@ES",
+      "has_underlying_field": true,
+      "underlying": "ESH27",
+      "asset_type": "FUTURE",
+      "root": "ES"
+    },
+    "ESZ25": {
+      "raw_keys": [
+        "Errors",
+        "Symbols"
+      ],
+      "symbol_returned": "ESZ25",
+      "has_underlying_field": false,
+      "underlying": null,
+      "asset_type": "FUTURE",
+      "root": "ES"
+    }
+  },
+  "t0_conclusions": {
+    "minute": "Strict overlap on (stamp > firstdate AND stamp - interval < lastdate); boundary bar owned solely by the EARLIER chunk; zero overlap, zero gaps. Confirmed for interval 1 and 5.",
+    "non_minute": "A bar stamped t covers the UTC calendar unit-period containing date(t) (day / ISO week / month). Inclusion: unit_start < lastdate AND unit_end >= firstdate (leading-edge touch inclusive). The boundary-straddling bar is fetched by BOTH adjacent chunks; assembly dedupe resolves it.",
+    "caps": "Per-month-chunk caps: Minute ceil(44640/interval); Daily days_in_month+1 (max 32); Weekly 6; Monthly 2.",
+    "underlying": "Underlying field present for plain continuous (@NG->NGG27, @ES->ESH27); entirely absent for custom continuous (@NG=105XN) and individual contracts (NGF26, ESZ25)."
+  }
+}

@@ -80,7 +80,7 @@ class TestRunDownload:
         assert config.symbols == get_symbols_by_categories(["index", "energy"])
         mock_downloader.assert_called_once_with(config)
         mock_downloader.return_value.download_all.assert_called_once_with(
-            incremental=True
+            incremental=True, force=False, force_empty=False
         )
 
     def test_all_categories_empty_logs_error_and_returns(self, caplog):
@@ -117,7 +117,7 @@ class TestRunDownload:
         assert config.symbols == ["@ES"]
         mock_downloader.assert_called_once_with(config)
         mock_downloader.return_value.download_all.assert_called_once_with(
-            incremental=True
+            incremental=True, force=False, force_empty=False
         )
 
     def test_default_no_symbols_logs_error_and_returns(self, caplog):
@@ -153,7 +153,7 @@ class TestRunDownload:
         assert config.symbols == ["@NQ", "@CL"]
         mock_downloader.assert_called_once_with(config)
         mock_downloader.return_value.download_all.assert_called_once_with(
-            incremental=True
+            incremental=True, force=False, force_empty=False
         )
 
     def test_category_override_all_categories(self):
@@ -173,7 +173,7 @@ class TestRunDownload:
         assert config.symbols == DEFAULT_SYMBOLS["index"]
         mock_downloader.assert_called_once_with(config)
         mock_downloader.return_value.download_all.assert_called_once_with(
-            incremental=True
+            incremental=True, force=False, force_empty=False
         )
 
     def test_use_continuous_default_fallback_flag_is_rejected(self):

@@ -1,8 +1,17 @@
 """
 TradeStation market data downloader.
+
+Store consistency model (docs/plans/SNAPSHOT_CONSISTENCY_PLAN.md): every stored
+bar series is one coherent vendor generation. Downloads walk forward in UTC
+calendar-month chunks (D2). A full/replacement download stages month parts and
+publishes atomically — never unioned with prior content (D1). An incremental
+walk union-merges only within the re-fetched window, bracketed by vendor
+generation checks (D7). Partial or failed downloads never touch the canonical
+store.
 """
 
 import logging
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -14,10 +23,53 @@ from typing import Any
 import pandas as pd
 import requests
 
+from .atomicio import write_parquet_atomic
 from .auth import AuthenticationError, TradeStationAuth
+from .chunking import (
+    assert_chunk_cap,
+    assert_chunk_membership,
+    iter_month_chunks,
+    subtract_bar_interval,
+)
 from .config import ConfigurationError
+from .errors import (
+    ApiRequestError,
+    DetailsUnavailable,
+    DownloadError,
+    EmptyChunk,
+    LockHeldError,
+    ValidationError,
+)
+from .generation import (
+    GenerationCheck,
+    compare_generation,
+    fetch_details_strict,
+    underlying_of,
+)
+from .lockfile import DownloadLock
 from .models import DownloadConfig, OutputFormat, validate_symbol
-from .storage import create_storage
+from .sidecar import (
+    Sidecar,
+    _utcnow_iso,
+    config_hash,
+    load_sidecar,
+    mixed_tail_sidecar,
+    publish_sidecar,
+    refusal_sidecar,
+    write_sidecar,
+)
+from .staging import StagingArea, sweep_orphaned_staging
+from .storage import SingleFileStorage, _prepare_dataframe, create_storage
+from .swap import (
+    archive_canonical_file,
+    archive_dir,
+    prune_archives,
+    publish_single_file,
+    recover_interrupted_swaps,
+    rename_with_retry,
+    swap_staging_to_canonical,
+    sweep_stray_tmp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +93,30 @@ _OUTPUT_COLUMNS = [
     "up_volume", "down_volume", "up_ticks", "down_ticks",
     "open_interest", "total_ticks",
 ]
+# D12 fixed schema: every chunk normalizes to these columns and dtypes.
+_FLOAT_COLUMNS = ("open", "high", "low", "close")
+_INT_COLUMNS = (
+    "volume", "up_volume", "down_volume", "up_ticks", "down_ticks",
+    "open_interest", "total_ticks",
+)
+
+
+@dataclass
+class Chunk:
+    """One month's normalized bars plus the status of its newest raw bar."""
+
+    df: pd.DataFrame
+    last_bar_status: str | None
+
+
+@dataclass
+class SymbolOutcome:
+    """Per-symbol outcome for the run summary and exit code (section 7)."""
+
+    label: str
+    error: bool = False
+    archive: Path | None = None
+    bars: int = 0
 
 
 @dataclass
@@ -53,6 +129,8 @@ class DownloadStats:
     errors: int = 0
     export_errors: int = 0
     failed_symbols: list[str] = field(default_factory=list)
+    outcomes: dict[str, str] = field(default_factory=dict)
+    archives: dict[str, str] = field(default_factory=dict)
     start_time: datetime | None = None
     end_time: datetime | None = None
 
@@ -63,6 +141,11 @@ class DownloadStats:
         return (self.end_time or datetime.now()) - self.start_time
 
 
+def _utcnow() -> datetime:
+    """Naive UTC now — the same convention as stored bar stamps."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 class TradeStationDownloader:
     """
     Downloads historical market data from TradeStation API.
@@ -70,7 +153,8 @@ class TradeStationDownloader:
     Features:
     - Automatic token refresh
     - Rate limiting with exponential backoff
-    - Incremental updates
+    - Incremental updates with roll/generation protection
+    - Atomic full-store replacement with archives
     - Multiple storage formats
     """
 
@@ -93,15 +177,29 @@ class TradeStationDownloader:
         )
         self._stats = DownloadStats()
         self._stats_lock = Lock()  # Thread-safe stats updates
+        if config.max_bars_per_request != DownloadConfig.__dataclass_fields__[
+            "max_bars_per_request"
+        ].default:
+            logger.warning(
+                "max_bars_per_request is deprecated: downloads use forward "
+                "monthly date-range chunks and this setting has no effect "
+                "(it will be removed in a future release)"
+            )
 
     @property
     def stats(self) -> DownloadStats:
         return self._stats
 
+    # ------------------------------------------------------------------
+    # Entry points
+    # ------------------------------------------------------------------
+
     def download_all(
         self,
         symbols: list[str] | None = None,
         incremental: bool = True,
+        force: bool = False,
+        force_empty: bool = False,
     ) -> DownloadStats:
         """Download data for all configured symbols (parallel or sequential)."""
         # Plain-text files (plain_data) carry no interval in their names, so any
@@ -130,14 +228,29 @@ class TradeStationDownloader:
         self._stats = DownloadStats(start_time=datetime.now())
         self._log_start(symbols, incremental)
 
-        max_workers = self.config.max_workers
+        data_dir = Path(self.config.data_dir)
+        try:
+            with DownloadLock(data_dir):
+                # Startup housekeeping (Step 5 item 6 / D9): resolve interrupted
+                # swaps, sweep orphaned staging and stray tmp residue.
+                recover_interrupted_swaps(data_dir)
+                sweep_orphaned_staging(data_dir)
+                sweep_stray_tmp(data_dir)
+                self._log_migration_notice(symbols)
 
-        if max_workers <= 1:
-            # Sequential download (original behavior)
-            self._download_sequential(symbols, incremental)
-        else:
-            # Parallel download
-            self._download_parallel(symbols, incremental, max_workers)
+                if self.config.max_workers <= 1:
+                    self._download_sequential(symbols, incremental, force, force_empty)
+                else:
+                    self._download_parallel(
+                        symbols, incremental, force, force_empty, self.config.max_workers
+                    )
+        except LockHeldError as e:
+            logger.error(str(e))
+            with self._stats_lock:
+                self._stats.errors += 1
+            self._stats.end_time = datetime.now()
+            self._log_summary()
+            return self._stats
 
         # Export to requested plain-text formats after the Parquet download is complete.
         if wants_plain_text:
@@ -146,6 +259,34 @@ class TradeStationDownloader:
         self._stats.end_time = datetime.now()
         self._log_summary()
         return self._stats
+
+    def _log_migration_notice(self, symbols: list[str]) -> None:
+        """Prominent notice for stores lacking a sidecar (section 6 item 1).
+
+        Logged before anything is downloaded; each such store is replaced by
+        one full download this run (minutes each, proportional to history).
+        """
+        unmigrated = [
+            s
+            for s in symbols
+            if self._storage.store_exists(s) and load_sidecar(self._storage, s) is None
+        ]
+        if not unmigrated:
+            return
+        logger.warning("=" * 60)
+        logger.warning(
+            "SNAPSHOT MIGRATION: %d store(s) predate snapshot tracking and will "
+            "be replaced by a full download each (previous content archived):",
+            len(unmigrated),
+        )
+        for s in unmigrated:
+            logger.warning("  - %s", s)
+        logger.warning(
+            "Expected cost: one full download per symbol, minutes each "
+            "(roughly proportional to history length). Ctrl-C and re-run "
+            "symbol-by-symbol with -s to spread the cost."
+        )
+        logger.warning("=" * 60)
 
     def _export_to_plain_text(self, symbols: list[str]) -> None:
         """Export downloaded Parquet data to requested plain-text formats.
@@ -178,18 +319,13 @@ class TradeStationDownloader:
         self,
         symbols: list[str],
         incremental: bool,
+        force: bool,
+        force_empty: bool,
     ) -> None:
         """Download symbols sequentially."""
         for i, symbol in enumerate(symbols, 1):
             logger.info("[%d/%d] Processing %s...", i, len(symbols), symbol)
-            try:
-                self.download_symbol(symbol, incremental)
-            except Exception as e:
-                logger.error("Error processing %s: %s", symbol, e)
-                with self._stats_lock:
-                    self._stats.errors += 1
-                    self._stats.failed_symbols.append(symbol)
-
+            self._download_guarded(symbol, incremental, force, force_empty)
             if i < len(symbols):
                 time.sleep(0.2)
 
@@ -197,136 +333,660 @@ class TradeStationDownloader:
         self,
         symbols: list[str],
         incremental: bool,
+        force: bool,
+        force_empty: bool,
         max_workers: int,
     ) -> None:
         """Download symbols in parallel using ThreadPoolExecutor."""
         total = len(symbols)
-
         logger.info("Using %d parallel workers", max_workers)
 
         def download_one(symbol: str) -> str:
-            try:
-                self.download_symbol(symbol, incremental)
-            except Exception as e:
-                logger.error("Error processing %s: %s", symbol, e)
-                with self._stats_lock:
-                    self._stats.errors += 1
-                    self._stats.failed_symbols.append(symbol)
+            self._download_guarded(symbol, incremental, force, force_empty)
             return symbol
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {executor.submit(download_one, sym): sym for sym in symbols}
-
             for completed, future in enumerate(as_completed(futures), start=1):
                 symbol = future.result()
                 logger.info("[%d/%d] Completed %s", completed, total, symbol)
 
-    def _get_download_start(self, symbol: str, incremental: bool) -> tuple[datetime, bool]:
-        """
-        Determine effective start date for downloading.
-
-        Returns (start_date, has_existing_data).
-        """
-        config_start = datetime.strptime(self.config.start_date, "%Y-%m-%d")
-
-        if not incremental:
-            return config_start, False
-
-        last_timestamp = self._storage.get_last_timestamp(symbol)
-        if last_timestamp is None:
-            return config_start, False
-
-        logger.info("  [%s] Existing data up to %s", symbol, last_timestamp)
-        return last_timestamp, True  # Re-fetch last bar to ensure completeness
-
-    def download_symbol(self, symbol: str, incremental: bool = True) -> None:
-        """Download data for a single symbol."""
-        validate_symbol(symbol)
-        start_date, has_existing = self._get_download_start(symbol, incremental)
-
-        logger.info(
-            "  [%s] Downloading from %s...",
-            symbol,
-            start_date.strftime("%Y-%m-%d %H:%M:%S"),
-        )
-        new_df = self._fetch_bars(symbol, start_date)
-
-        if new_df.empty and not has_existing:
-            logger.warning("  [%s] No data retrieved", symbol)
-            with self._stats_lock:
-                self._stats.errors += 1
-                self._stats.failed_symbols.append(symbol)
-            return
-
-        if new_df.empty:
-            logger.info("  [%s] Already up to date", symbol)
-            with self._stats_lock:
-                self._stats.symbols_processed += 1
-            return
-
-        # Append to Parquet storage (canonical source of truth)
-        self._storage.append(symbol, new_df)
+    def _download_guarded(
+        self,
+        symbol: str,
+        incremental: bool,
+        force: bool,
+        force_empty: bool,
+    ) -> None:
+        """Run one symbol and record its outcome; unexpected errors count."""
+        try:
+            outcome = self.download_symbol(symbol, incremental, force, force_empty)
+        except DownloadError as e:
+            logger.error("  [%s] failed: %s", symbol, e)
+            outcome = SymbolOutcome(f"failed-{type(e).__name__.lower()}", error=True)
+        except Exception as e:
+            logger.error("Error processing %s: %s", symbol, e)
+            outcome = SymbolOutcome("failed-error", error=True)
 
         with self._stats_lock:
-            self._stats.symbols_processed += 1
-            self._stats.bars_downloaded += len(new_df)
-        logger.info("  [%s] Added %d bars", symbol, len(new_df))
+            self._stats.outcomes[symbol] = outcome.label
+            self._stats.bars_downloaded += outcome.bars
+            if outcome.archive is not None:
+                self._stats.archives[symbol] = str(outcome.archive)
+            if outcome.error:
+                self._stats.errors += 1
+                self._stats.failed_symbols.append(symbol)
+            elif outcome.label in (
+                "skipped-roll", "skipped-refused", "skipped-details",
+            ):
+                self._stats.symbols_skipped += 1
+            else:
+                self._stats.symbols_processed += 1
 
-    def _calc_barsback(self, start_date: datetime, end_date: datetime) -> int:
-        """Calculate optimal bars to request based on time gap (1-min bars)."""
-        minutes_gap = int((end_date - start_date).total_seconds() / 60)
-        return max(1, min(minutes_gap, self.config.max_bars_per_request))
+    # ------------------------------------------------------------------
+    # Per-symbol orchestration (D1/D7/D8)
+    # ------------------------------------------------------------------
 
-    def _fetch_bars(self, symbol: str, start_date: datetime) -> pd.DataFrame:
-        """Fetch all bars for a symbol from start_date to now."""
-        all_bars = []
-        current_end = datetime.now(UTC).replace(tzinfo=None)
-        batch_num = 0
+    def download_symbol(
+        self,
+        symbol: str,
+        incremental: bool = True,
+        force: bool = False,
+        force_empty: bool = False,
+    ) -> SymbolOutcome:
+        """Download data for a single symbol and report its outcome."""
+        validate_symbol(symbol)
+        storage = self._storage
+        cfg = self.config
+        chash = config_hash(cfg)
 
-        while current_end > start_date:
-            barsback = self._calc_barsback(start_date, current_end)
-            data = self._api_request(symbol, current_end, barsback=barsback)
-            if not data or "Bars" not in data or not data["Bars"]:
-                break
-
-            bars = data["Bars"]
-            all_bars.extend(bars)
-            batch_num += 1
-
-            oldest = pd.to_datetime(bars[0]["TimeStamp"]).replace(tzinfo=None)
-            newest = pd.to_datetime(bars[-1]["TimeStamp"]).replace(tzinfo=None)
+        # D7: the pre-update symbol-details fetch is strict and unconditional.
+        try:
+            details = fetch_details_strict(self._auth, symbol)
+        except DetailsUnavailable as e:
+            logger.error("  [%s] %s", symbol, e)
+            return SymbolOutcome("skipped-details", error=True)
+        current_underlying = underlying_of(details)
+        if current_underlying is None:
             logger.info(
-                "  [%s] Batch %d: %d bars (%s to %s)",
+                "  [%s] details provide no Underlying — roll detection "
+                "disabled for this symbol",
                 symbol,
-                batch_num,
-                len(bars),
-                oldest.date(),
-                newest.date(),
             )
 
-            if oldest <= start_date:
-                break
+        sidecar = load_sidecar(storage, symbol)
+        store_present = storage.store_exists(symbol)
+        last_ts = storage.get_last_timestamp(symbol) if store_present else None
+        # A torn legacy store (load() -> None) is treated as no-store and
+        # routed to the replacement path (D1).
+        has_store = last_ts is not None
 
-            current_end = oldest - timedelta(minutes=1)
-            time.sleep(self.config.rate_limit_delay)
+        # D8 ordering: the refusal check evaluates first, before any
+        # forced-full trigger. --force bypasses it (immediate retry);
+        # --force-empty bypasses too (it is the retry for an empty refusal).
+        if (
+            not (force or force_empty)
+            and sidecar is not None
+            and sidecar.last_refusal is not None
+            and sidecar.last_refusal.applies(chash, current_underlying)
+        ):
+            logger.warning(
+                "  [%s] skipped-refused: prior refusal still applies "
+                "(%s at %s) — resolve with --force or a config change",
+                symbol,
+                sidecar.last_refusal.reason,
+                sidecar.last_refusal.at,
+            )
+            return SymbolOutcome("skipped-refused")
 
-        df = self._bars_to_dataframe(all_bars, start_date)
-        return df.iloc[:-1] if len(df) > 0 else df  # Drop last (incomplete) bar
+        # D7: while mixed_tail is set the incremental path is structurally
+        # blocked — the only forward paths are a full replacement or explicit
+        # user action.
+        if sidecar is not None and sidecar.mixed_tail:
+            incremental = False
+
+        generation = (
+            compare_generation(
+                sidecar.underlying if sidecar else None, current_underlying
+            )
+            if has_store
+            else None
+        )
+        triggers_full = (
+            force
+            or force_empty
+            or not incremental
+            or not has_store
+            or (store_present and sidecar is None)  # migration (section 6)
+            or generation in (GenerationCheck.DIFFERS, GenerationCheck.SCHEMA_UNKNOWN)
+        )
+        if triggers_full:
+            if generation in (GenerationCheck.DIFFERS, GenerationCheck.SCHEMA_UNKNOWN):
+                logger.warning(
+                    "  [%s] vendor generation changed (%s -> %s): forcing "
+                    "full replacement",
+                    symbol,
+                    sidecar.underlying if sidecar else None,
+                    current_underlying,
+                )
+            return self._download_full(
+                symbol, current_underlying, sidecar, has_store, force, force_empty
+            )
+        return self._download_incremental(
+            symbol, current_underlying, last_ts, sidecar
+        )
+
+    # ------------------------------------------------------------------
+    # Full / replacement path (D1, D9, D13)
+    # ------------------------------------------------------------------
+
+    def _download_full(
+        self,
+        symbol: str,
+        underlying_before: str | None,
+        sidecar: Sidecar | None,
+        has_store: bool,
+        force: bool,
+        force_empty: bool,
+    ) -> SymbolOutcome:
+        """Fetch a complete snapshot and publish it as an atomic replacement."""
+        storage = self._storage
+        cfg = self.config
+        safe = storage.store_safe(symbol)
+        partitioned = not isinstance(storage, SingleFileStorage)
+        data_dir = Path(cfg.data_dir)
+
+        # D11 disk pre-flight — before downloading, not just a warning.
+        if has_store:
+            store_size = storage.get_file_size(symbol)
+            multiplier = 2 if partitioned else 3
+            free = shutil.disk_usage(data_dir).free
+            if free < store_size * multiplier:
+                logger.error(
+                    "  [%s] insufficient disk space: %d bytes free, need ~%d "
+                    "(%dx current store) — aborting before download",
+                    symbol,
+                    free,
+                    store_size * multiplier,
+                    multiplier,
+                )
+                return SymbolOutcome("failed-disk", error=True)
+
+        staging = StagingArea(data_dir, safe, partitioned=partitioned)
+        # Reuse requires an in-progress manifest with matching generation and
+        # config hash; anything else is wiped and restarted (D9).
+        staging.begin(underlying=underlying_before, config_hash=config_hash(cfg))
+
+        start = datetime.strptime(cfg.start_date, "%Y-%m-%d")
+        now = _utcnow()
+        chunks = list(iter_month_chunks(start, now))
+        manifest = staging.manifest
+        bars_so_far = sum(
+            m.get("bars", 0) for m in manifest.months.values() if m.get("done")
+        )
+        t0 = time.monotonic()
+        skipped = 0
+        for i, (fd, ld) in enumerate(chunks, 1):
+            key = f"{fd:%Y-%m}"
+            if staging.month_done(key):
+                skipped += 1
+                continue
+            chunk = self._fetch_chunk(symbol, fd, ld)
+            time.sleep(cfg.rate_limit_delay)
+            if isinstance(chunk, EmptyChunk):
+                staging.complete_month(key, [], 0, None)
+                continue
+            assert_chunk_cap(len(chunk.df), fd, ld, cfg.unit, cfg.interval, symbol)
+            assert_chunk_membership(
+                chunk.df["datetime"], fd, ld, cfg.unit, cfg.interval, symbol
+            )
+            part_names = self._stage_month_parts(staging, chunk.df, key, symbol)
+            staging.complete_month(
+                key, part_names, len(chunk.df), chunk.last_bar_status
+            )
+            bars_so_far += len(chunk.df)
+            logger.info(
+                "  [%s] month %d/%d (%s): +%d bars (%d total, %.0fs)",
+                symbol,
+                i,
+                len(chunks),
+                key,
+                len(chunk.df),
+                bars_so_far,
+                time.monotonic() - t0,
+            )
+        if skipped:
+            logger.info("  [%s] resumed with %d months already staged", symbol, skipped)
+
+        # D7: the before/after comparison is unconditional on the full path.
+        try:
+            underlying_after = underlying_of(fetch_details_strict(self._auth, symbol))
+        except DetailsUnavailable as e:
+            logger.error("  [%s] %s", symbol, e)
+            return SymbolOutcome("skipped-details", error=True)
+        if underlying_after != underlying_before:
+            logger.warning(
+                "  [%s] rolled during download (%s -> %s); will retry next run",
+                symbol,
+                underlying_before,
+                underlying_after,
+            )
+            staging.wipe()
+            return SymbolOutcome("skipped-roll")
+
+        bars, last_ts_new, n_bars = self._assemble_staged(staging, symbol)
+        try:
+            return self._publish_snapshot(
+                symbol, staging, bars, last_ts_new, n_bars, has_store,
+                force=force, force_empty=force_empty,
+                underlying=underlying_after, sidecar=sidecar,
+            )
+        except ValidationError as e:
+            # Refusals (D5/D13) keep the previous store and record last_refusal.
+            staging.wipe()
+            refusal_sidecar(
+                storage,
+                symbol,
+                config=cfg,
+                reason=str(e),
+                underlying_observed=underlying_after,
+                previous=sidecar,
+                store_described=sidecar is not None and not sidecar.mixed_tail,
+            )
+            return SymbolOutcome("refused", error=True)
+
+    def _stage_month_parts(
+        self, staging: StagingArea, df: pd.DataFrame, month_key: str, symbol: str
+    ) -> list[str]:
+        """Write one chunk's staged parts; return manifest part names (D9/D12)."""
+        storage = self._storage
+        if not staging.partitioned:
+            name = f"part-{month_key}.parquet"
+            write_parquet_atomic(
+                df,
+                staging.parts / name,
+                index=storage.datetime_index,
+                compression=storage.compression,
+            )
+            return [name]
+        # Partitioned: file bars by their own stamp into the staged canonical
+        # tree — never filtered to the chunk's calendar month (D12).
+        names: list[str] = []
+        for relpath, group in storage.partition_groups(symbol, df):
+            part = staging.parts / relpath
+            if part.exists():
+                existing = pd.read_parquet(part)
+                if isinstance(existing.index, pd.DatetimeIndex):
+                    existing = existing.reset_index(names=["datetime"])
+                group = (
+                    pd.concat([existing, group], ignore_index=True)
+                    .drop_duplicates(subset=["datetime"], keep="last")
+                    .sort_values("datetime")
+                    .reset_index(drop=True)
+                )
+            write_parquet_atomic(
+                group,
+                part,
+                index=storage.datetime_index,
+                compression=storage.compression,
+            )
+            names.append(relpath.as_posix())
+        return names
+
+    def _assemble_staged(
+        self, staging: StagingArea, symbol: str
+    ) -> tuple[pd.DataFrame | None, datetime | None, int]:
+        """Assemble+prepare the staged snapshot for validation/publish.
+
+        Returns ``(df, newest_stamp, bar_count)`` — ``df`` is only populated
+        for the single-file layout (partitioned publishes the staged tree
+        itself). Applies the D14 newest-bar rule: the single newest bar of
+        the whole download is persisted only when the API reported it
+        Closed (missing -> drop).
+        """
+        manifest = staging.manifest
+        # Newest-bar status comes from the last non-empty completed month —
+        # manifest-tracked, so it survives staging reuse after a crash.
+        non_empty = sorted(
+            k for k, m in manifest.months.items() if m.get("done") and m.get("bars")
+        )
+        newest_status = (
+            manifest.months[non_empty[-1]].get("last_bar_status") if non_empty else None
+        )
+        if not staging.partitioned:
+            part_names = [
+                manifest.months[k]["part"][0] for k in non_empty
+            ]
+            frames = [pd.read_parquet(staging.parts / name) for name in part_names]
+            df = (
+                pd.concat(frames, ignore_index=True)
+                if frames
+                else pd.DataFrame(columns=_OUTPUT_COLUMNS)
+            )
+            if "datetime" not in df.columns and isinstance(df.index, pd.DatetimeIndex):
+                df = df.reset_index(names=["datetime"])
+            df = (
+                df.drop_duplicates(subset=["datetime"], keep="last")
+                .sort_values("datetime")
+                .reset_index(drop=True)
+            )
+            if len(df) and not df["datetime"].is_monotonic_increasing:
+                raise ValidationError(
+                    f"{symbol}: assembled timestamps not strictly increasing"
+                )
+            if len(df) and newest_status != "Closed":
+                logger.info(
+                    "  [%s] newest bar status %r — not persisting (D14)",
+                    symbol,
+                    newest_status,
+                )
+                df = df.iloc[:-1]
+            last_ts = df["datetime"].max().to_pydatetime() if len(df) else None
+            return df, last_ts, len(df)
+
+        # Partitioned: validate each staged part; the newest bar lives in the
+        # last partition (bars are filed by their own stamp, D12).
+        part_files = sorted(staging.parts.rglob("*.parquet"))
+        stats: dict[Path, tuple[int, pd.Timestamp | None]] = {}
+        for part in part_files:
+            frame = pd.read_parquet(part)
+            col = (
+                frame.index
+                if isinstance(frame.index, pd.DatetimeIndex)
+                else frame["datetime"]
+            )
+            if not col.is_monotonic_increasing or col.duplicated().any():
+                raise ValidationError(
+                    f"{symbol}: staged partition {part.name} not strictly increasing"
+                )
+            stats[part] = (len(frame), col.max() if len(frame) else None)
+        total = sum(n for n, _ in stats.values())
+        if total and newest_status != "Closed":
+            last_part = part_files[-1]
+            frame = pd.read_parquet(last_part)
+            logger.info(
+                "  [%s] newest bar status %r — not persisting (D14)",
+                symbol,
+                newest_status,
+            )
+            write_parquet_atomic(
+                frame.iloc[:-1],
+                last_part,
+                index=self._storage.datetime_index,
+                compression=self._storage.compression,
+            )
+            frame = pd.read_parquet(last_part)
+            col = (
+                frame.index
+                if isinstance(frame.index, pd.DatetimeIndex)
+                else frame["datetime"]
+            )
+            stats[last_part] = (len(frame), col.max() if len(frame) else None)
+            total -= 1
+        last_ts = max(
+            (ts for _, ts in stats.values() if ts is not None), default=None
+        )
+        last_ts = last_ts.to_pydatetime() if last_ts is not None else None
+        return None, last_ts, total
+
+    def _publish_snapshot(
+        self,
+        symbol: str,
+        staging: StagingArea,
+        bars: pd.DataFrame | None,
+        last_ts_new: datetime | None,
+        n_bars: int,
+        has_store: bool,
+        *,
+        force: bool,
+        force_empty: bool,
+        underlying: str | None,
+        sidecar: Sidecar | None,
+    ) -> SymbolOutcome:
+        """Validate (D13/D5), mark completed, swap, sidecar, prune archives."""
+        storage = self._storage
+        cfg = self.config
+
+        # D5: never replace a non-empty store with an empty snapshot — and a
+        # zero-bar snapshot is an error even with no prior store.
+        if n_bars == 0:
+            if not force_empty:
+                raise ValidationError(
+                    f"{symbol}: download produced a zero-bar snapshot; refusing "
+                    "to publish (--force-empty clears the store deliberately)"
+                )
+            return self._clear_store(symbol, staging, underlying, sidecar)
+
+        # D13 comparisons against the previous store (skipped for force/torn).
+        if has_store and not force:
+            old_count = storage.bar_count(symbol)
+            old_last = storage.get_last_timestamp(symbol)
+            if old_count is not None and n_bars < 0.9 * old_count:
+                raise ValidationError(
+                    f"{symbol}: new snapshot has {n_bars} bars < 90% of the "
+                    f"current {old_count} — refusing replacement (--force to "
+                    "override; shrinking start_date legitimately shrinks "
+                    "coverage)"
+                )
+            if (
+                old_last is not None
+                and last_ts_new is not None
+                and last_ts_new < old_last
+            ):
+                raise ValidationError(
+                    f"{symbol}: new snapshot's last stamp {last_ts_new} predates "
+                    f"the store's {old_last} — refusing replacement (--force "
+                    "to override)"
+                )
+
+        staging.mark_completed()
+
+        if staging.partitioned:
+            canonical = storage.canonical_path(symbol)
+            archive = swap_staging_to_canonical(
+                Path(cfg.data_dir), staging.store_folder, canonical, staging.parts
+            )
+            staging.cleanup_after_publish()
+        else:
+            canonical = storage.canonical_path(symbol)
+            archive = publish_single_file(
+                _prepare_dataframe(bars, storage.datetime_index),
+                canonical,
+                index=storage.datetime_index,
+                compression=storage.compression,
+                store_safe=staging.store_folder,
+            )
+            staging.cleanup_after_publish()
+
+        publish_sidecar(
+            storage,
+            symbol,
+            config=cfg,
+            underlying=underlying,
+            full=True,
+            previous=sidecar,
+        )
+        prune_archives(Path(cfg.data_dir), staging.store_folder, cfg.archive_retention)
+        logger.info(
+            "  [%s] published snapshot: %d bars, first %s, last %s%s",
+            symbol,
+            n_bars,
+            (bars["datetime"].min() if bars is not None and len(bars) else "—"),
+            last_ts_new,
+            f" (archived -> {archive})" if archive else "",
+        )
+        return SymbolOutcome("replaced", archive=archive, bars=n_bars)
+
+    def _clear_store(
+        self,
+        symbol: str,
+        staging: StagingArea,
+        underlying: str | None,
+        sidecar: Sidecar | None,
+    ) -> SymbolOutcome:
+        """``--force-empty``: archive then REMOVE the canonical store (D5)."""
+        storage = self._storage
+        cfg = self.config
+        canonical = storage.canonical_path(symbol)
+        archive = None
+        if staging.partitioned:
+            if canonical.exists():
+                archive = archive_dir(Path(cfg.data_dir), staging.store_folder)
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                rename_with_retry(canonical, archive, what="canonical store")
+            staging.wipe()
+        else:
+            archive = archive_canonical_file(canonical, staging.store_folder)
+            canonical.unlink(missing_ok=True)
+            staging.wipe()
+
+        cleared = sidecar or Sidecar(symbol=symbol, interval=cfg.interval, unit=cfg.unit)
+        cleared.cleared = True
+        cleared.underlying = underlying
+        cleared.generation_status = "known" if underlying else "unknown"
+        cleared.last_refusal = None
+        cleared.mixed_tail = False
+        cleared.last_full_completed_at = (
+            cleared.last_full_completed_at or _utcnow_iso()
+        )
+        write_sidecar(storage, cleared)
+        logger.warning(
+            "  [%s] empty snapshot accepted via --force-empty: canonical store "
+            "removed%s — remove the symbol from config to stop re-attempts",
+            symbol,
+            f" (archived -> {archive})" if archive else "",
+        )
+        return SymbolOutcome("cleared", archive=archive)
+
+    # ------------------------------------------------------------------
+    # Incremental path (D15)
+    # ------------------------------------------------------------------
+
+    def _download_incremental(
+        self,
+        symbol: str,
+        underlying_before: str | None,
+        last_ts: datetime,
+        sidecar: Sidecar | None,
+    ) -> SymbolOutcome:
+        """Walk forward from the last stored bar, appending per partition."""
+        storage = self._storage
+        cfg = self.config
+        start = subtract_bar_interval(last_ts, cfg.unit, cfg.interval)
+        now = _utcnow()
+        chunks = list(iter_month_chunks(start, now))
+        t0 = time.monotonic()
+        appended = 0
+        appended_any = False
+        pending: pd.DataFrame | None = None
+        pending_status: str | None = None
+
+        logger.info("  [%s] incremental from %s...", symbol, start.strftime("%Y-%m-%d %H:%M"))
+        for fd, ld in chunks:
+            result = self._fetch_chunk(symbol, fd, ld)
+            time.sleep(cfg.rate_limit_delay)
+            if isinstance(result, EmptyChunk):
+                continue
+            df = result.df
+            assert_chunk_cap(len(df), fd, ld, cfg.unit, cfg.interval, symbol)
+            assert_chunk_membership(df["datetime"], fd, ld, cfg.unit, cfg.interval, symbol)
+            newest = df.iloc[[-1]]
+            rest = df.iloc[:-1]
+            if pending is not None:
+                rest = pd.concat([pending, rest], ignore_index=True)
+            if not rest.empty:
+                storage.append(symbol, rest)
+                appended_any = True
+                appended += len(rest)
+            pending, pending_status = newest, result.last_bar_status
+
+        # D14: the single newest bar of the whole download is persisted only
+        # when Closed; missing status drops it (conservative, as before).
+        if pending is not None and pending_status == "Closed":
+            storage.append(symbol, pending)
+            appended_any = True
+            appended += 1
+        elif pending is not None:
+            logger.info(
+                "  [%s] newest bar status %r — not persisting (D14)",
+                symbol,
+                pending_status,
+            )
+        if appended:
+            logger.info("  [%s] appended %d bars (%.0fs)", symbol, appended, time.monotonic() - t0)
+
+        # D7: the post-walk comparison is unconditional — the appended tail is
+        # already published, so a flip triggers the pinned same-run remedy.
+        try:
+            underlying_after = underlying_of(fetch_details_strict(self._auth, symbol))
+        except DetailsUnavailable as e:
+            logger.error("  [%s] %s", symbol, e)
+            return SymbolOutcome("skipped-details", error=True)
+        if underlying_after == underlying_before:
+            publish_sidecar(
+                storage,
+                symbol,
+                config=cfg,
+                underlying=underlying_after,
+                full=False,
+                previous=sidecar,
+            )
+            if not appended_any:
+                logger.info("  [%s] already up to date", symbol)
+            return SymbolOutcome(
+                "appended" if appended_any else "unchanged", bars=appended
+            )
+
+        logger.warning(
+            "  [%s] generation changed mid-walk (%s -> %s): appended tail is "
+            "mixed-generation — flagging and running immediate full replacement",
+            symbol,
+            underlying_before,
+            underlying_after,
+        )
+        if appended_any:
+            sidecar = mixed_tail_sidecar(storage, symbol, config=cfg, previous=sidecar)
+        outcome = self._download_full(
+            symbol, underlying_after, sidecar, has_store=True, force=False, force_empty=False
+        )
+        if not appended_any:
+            return outcome  # uncontaminated store; report the full's own outcome
+        if outcome.label == "replaced":
+            return SymbolOutcome("mixed-tail-replaced", archive=outcome.archive)
+        return SymbolOutcome("mixed-tail-incomplete", error=outcome.error)
+
+    # ------------------------------------------------------------------
+    # Fetch pipeline (D2, D3, D12, D16)
+    # ------------------------------------------------------------------
+
+    def _fetch_chunk(self, symbol: str, firstdate: datetime, lastdate: datetime) -> Chunk | EmptyChunk:
+        """Fetch one month chunk: strict request -> EmptyChunk or normalized bars."""
+        data = self._api_request(symbol, firstdate, lastdate)
+        bars = data.get("Bars") if isinstance(data, dict) else None
+        if bars is None:
+            raise ApiRequestError(
+                f"{symbol}: response for {firstdate}..{lastdate} has no 'Bars' field"
+            )
+        if not bars:
+            return EmptyChunk()  # legitimate empty — never an error (D16)
+        last_status = bars[-1].get("BarStatus")
+        df = self._bars_to_dataframe(bars)
+        return Chunk(df=df, last_bar_status=last_status)
 
     def _api_request(
         self,
         symbol: str,
-        last_date: datetime,
-        barsback: int | None = None,
+        firstdate: datetime,
+        lastdate: datetime,
         retry: int = 0,
-    ) -> dict[str, Any] | None:
-        """Make API request with retry logic."""
+    ) -> dict[str, Any]:
+        """Make an API request with retry logic; failures raise ApiRequestError."""
         url = f"{self.BASE_URL}/marketdata/barcharts/{symbol}"
         params = {
             "interval": self.config.interval,
             "unit": self.config.unit,
-            "barsback": barsback or self.config.max_bars_per_request,
-            "lastdate": last_date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "firstdate": firstdate.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "lastdate": lastdate.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         headers = {
             "Authorization": f"Bearer {self._auth.get_access_token()}",
@@ -338,12 +998,13 @@ class TradeStationDownloader:
 
             if resp.status_code == 429:
                 if retry >= self.config.max_retries:
-                    logger.error("Rate limited after %d retries", self.config.max_retries)
-                    return None
+                    raise ApiRequestError(
+                        f"{symbol}: rate limited after {self.config.max_retries} retries"
+                    )
                 wait = int(resp.headers.get("Retry-After", 60))
                 logger.warning("Rate limited, waiting %ds...", wait)
                 time.sleep(wait)
-                return self._api_request(symbol, last_date, barsback, retry + 1)
+                return self._api_request(symbol, firstdate, lastdate, retry + 1)
 
             if resp.status_code == 401:
                 if retry >= self.config.max_retries or retry > 0:
@@ -353,23 +1014,39 @@ class TradeStationDownloader:
                     )
                 logger.info("Token expired, refreshing...")
                 self._auth.invalidate()
-                return self._api_request(symbol, last_date, barsback, retry + 1)
+                return self._api_request(symbol, firstdate, lastdate, retry + 1)
 
-            resp.raise_for_status()
-            return resp.json()
+            if 400 <= resp.status_code < 500:
+                # Permanent client error — fail fast, do not burn retries.
+                raise ApiRequestError(
+                    f"{symbol}: request rejected with {resp.status_code}: "
+                    f"{resp.text[:200]}"
+                )
+            resp.raise_for_status()  # 5xx -> HTTPError -> retried below
+            try:
+                return resp.json()
+            except ValueError as e:
+                raise ApiRequestError(f"{symbol}: invalid JSON response: {e}") from e
 
+        except ApiRequestError:
+            raise
         except requests.exceptions.RequestException as e:
             if retry < self.config.max_retries:
                 wait = 2 ** retry
                 logger.warning("Request failed: %s. Retrying in %ds...", e, wait)
                 time.sleep(wait)
-                return self._api_request(symbol, last_date, barsback, retry + 1)
-            logger.error("Request failed after %d retries: %s", self.config.max_retries, e)
-            return None
+                return self._api_request(symbol, firstdate, lastdate, retry + 1)
+            raise ApiRequestError(
+                f"{symbol}: request failed after {self.config.max_retries} retries: {e}"
+            ) from e
 
     @staticmethod
-    def _bars_to_dataframe(bars: list[dict], start_date: datetime) -> pd.DataFrame:
-        """Convert API bars to DataFrame."""
+    def _bars_to_dataframe(bars: list[dict]) -> pd.DataFrame:
+        """Normalize API bars to the fixed 12-column output schema (D12).
+
+        Absent columns are materialized with their fixed dtype (float64 for
+        OHLC, Int64 for counts) so every staged chunk has identical schema.
+        """
         if not bars:
             return pd.DataFrame(columns=_OUTPUT_COLUMNS)
 
@@ -377,25 +1054,27 @@ class TradeStationDownloader:
         df["TimeStamp"] = pd.to_datetime(df["TimeStamp"])
         if df["TimeStamp"].dt.tz is not None:
             df["TimeStamp"] = df["TimeStamp"].dt.tz_convert(None)
-
         df = df.rename(columns=_COLUMN_MAP)
-        df = df[[c for c in _OUTPUT_COLUMNS if c in df.columns]]
 
-        # Convert OHLCV to numeric types
-        numeric_cols = [
-            "open", "high", "low", "close", "volume",
-            "up_volume", "down_volume", "up_ticks", "down_ticks",
-            "open_interest", "total_ticks",
-        ]
-        for col in numeric_cols:
-            if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors="coerce")
-                if col in ("open_interest", "total_ticks"):
-                    df[col] = df[col].astype("Int64")
+        out = pd.DataFrame({"datetime": df["datetime"].dt.as_unit("ns")})
+        for col in _FLOAT_COLUMNS:
+            out[col] = (
+                pd.to_numeric(df[col], errors="coerce").astype("float64")
+                if col in df.columns
+                else pd.Series(pd.NA, index=df.index, dtype="float64")
+            )
+        for col in _INT_COLUMNS:
+            out[col] = (
+                pd.to_numeric(df[col], errors="coerce").astype("Int64")
+                if col in df.columns
+                else pd.Series(pd.NA, index=df.index, dtype="Int64")
+            )
+        out = out.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last")
+        return out.reset_index(drop=True)
 
-        df = df.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last")
-        df = df[df["datetime"] >= start_date]
-        return df.reset_index(drop=True)
+    # ------------------------------------------------------------------
+    # Logging
+    # ------------------------------------------------------------------
 
     def _log_start(self, symbols: list[str], incremental: bool) -> None:
         formats = ", ".join(fmt.value for fmt in self.config.output_formats)
@@ -420,6 +1099,11 @@ class TradeStationDownloader:
             self._stats.symbols_skipped,
             self._stats.errors,
         )
+        for symbol, outcome in self._stats.outcomes.items():
+            archive = self._stats.archives.get(symbol)
+            logger.info(
+                "  %-12s %s%s", symbol, outcome, f" | archive: {archive}" if archive else ""
+            )
         logger.info(
             "Bars downloaded: %d | Time: %s",
             self._stats.bars_downloaded,

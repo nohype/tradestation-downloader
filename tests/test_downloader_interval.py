@@ -28,10 +28,13 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from tradestation.chunking import bar_in_chunk
 from tradestation.config import ConfigurationError
-from tradestation.downloader import TradeStationDownloader
+from tradestation.downloader import Chunk, TradeStationDownloader
+from tradestation.errors import EmptyChunk
 from tradestation.models import DownloadConfig, OutputFormat, SessionSettings, StorageFormat
 from tradestation.session_resample import export_sessions
+from tradestation.sidecar import Sidecar, write_sidecar
 from tradestation.storage import create_storage
 
 SYMBOL = "@ES"
@@ -67,6 +70,12 @@ def _no_api(monkeypatch):
     monkeypatch.setattr("tradestation.downloader.TradeStationAuth", _NoAuth)
     monkeypatch.setattr("tradestation.downloader.requests.get", _forbidden)
     monkeypatch.setattr("tradestation.metadata.run_metadata", _forbidden)
+    # The strict generation/details fetch is stubbed: every download_symbol
+    # fetches it before and after the walk (D7).
+    monkeypatch.setattr(
+        "tradestation.downloader.fetch_details_strict",
+        lambda _auth, symbol: {"Symbol": symbol, "Underlying": "ESH25"},
+    )
 
 
 def _at(hhmm: str) -> pd.Timestamp:
@@ -167,16 +176,41 @@ def _snapshot(data_dir: Path) -> dict[str, bytes]:
     }
 
 
+def _write_sidecar(data_dir: Path, fmt: StorageFormat, interval: int, underlying="ESH25") -> None:
+    """Establish a store generation — a sidecar existing BEFORE this run means
+    the store is not migration-flagged (section 6), so incremental may run."""
+    storage = create_storage(fmt, data_dir, interval=interval)
+    write_sidecar(
+        storage,
+        Sidecar(
+            symbol=SYMBOL,
+            interval=interval,
+            unit="Minute",
+            underlying=underlying,
+            generation_status="known",
+        ),
+    )
+
+
 def _use_source(downloader, calls: list | None, stamps, close: float) -> None:
-    """Replace `_fetch_bars` with a synthetic source that filters by the start it receives."""
+    """Replace `_fetch_chunk` with a synthetic source honoring the chunk window.
 
-    def fake_fetch(_self, _symbol, start_date):
+    Bars satisfy the same inclusion rule the pinned convention asserts —
+    ``bar_in_chunk`` — and each chunk gets its firstdate recorded in ``calls``.
+    """
+
+    def fake_chunk(_self, _symbol, firstdate, lastdate):
         if calls is not None:
-            calls.append(start_date)
-        kept = [s for s in stamps if s >= start_date]
-        return _bars(kept, close)
+            calls.append(firstdate)
+        kept = [
+            s for s in stamps
+            if bar_in_chunk(s, firstdate, lastdate, _self.config.unit, _self.config.interval)
+        ]
+        if not kept:
+            return EmptyChunk()
+        return Chunk(df=_bars(kept, close), last_bar_status="Closed")
 
-    downloader._fetch_bars = types.MethodType(fake_fetch, downloader)
+    downloader._fetch_chunk = types.MethodType(fake_chunk, downloader)
 
 
 def _export_session_frame(data_dir: Path, fmt: StorageFormat, config: DownloadConfig):
@@ -195,6 +229,7 @@ def _export_session_frame(data_dir: Path, fmt: StorageFormat, config: DownloadCo
 def test_a_incremental_start_is_last_stamp_of_five_min_store(tmp_path, fmt):
     _write_base(tmp_path, fmt, _minutes("09:00", "10:00", 1))  # 1-min store ends 10:00
     _write_five_min_store(tmp_path, fmt, _minutes("09:00", "10:30", 5))  # 5-min ends 10:30
+    _write_sidecar(tmp_path, fmt, interval=5)  # generation established (else migration -> full)
 
     downloader = TradeStationDownloader(_config(tmp_path, fmt, interval=5))
     calls: list = []
@@ -202,8 +237,10 @@ def test_a_incremental_start_is_last_stamp_of_five_min_store(tmp_path, fmt):
 
     downloader.download_symbol(SYMBOL, incremental=True)
 
-    assert calls == [_at("10:30")], (
-        f"incremental start should be the 5-min store's last stamp 10:30, got {calls}"
+    # D15: the first chunk's firstdate is last stamp - one bar interval (10:30 - 5min).
+    assert calls[0] == _at("10:25"), (
+        f"incremental start should be the 5-min store's last stamp minus one "
+        f"interval (10:30 - 5min = 10:25), got {calls[0] if calls else calls}"
     )
 
 

@@ -9,7 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 
+from .atomicio import write_parquet_atomic
 from .models import VALID_UNITS, StorageFormat
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,10 @@ def store_folder(symbol: str, datetime_index: bool, interval: int, unit: str) ->
 class StorageBackend(ABC):
     """Abstract base class for data storage backends."""
 
+    # Single-file backends publish one canonical file; partitioned backends
+    # publish a staged tree via the journaled directory swap (D4).
+    partitioned = False
+
     def __init__(
         self,
         data_dir: Path,
@@ -125,6 +131,36 @@ class StorageBackend(ABC):
     @abstractmethod
     def get_file_size(self, symbol: str) -> int:
         """Get total file size in bytes for a symbol."""
+
+    @abstractmethod
+    def store_exists(self, symbol: str) -> bool:
+        """Cheap existence check (no data load) for the canonical store."""
+
+    @abstractmethod
+    def canonical_path(self, symbol: str) -> Path:
+        """Path of the canonical store — the file, or the store directory."""
+
+    def store_safe(self, symbol: str) -> str:
+        """Collision-safe identity for staging/archive/journal paths.
+
+        Partitioned stores identify by their store directory name; the
+        single-file backend overrides with the canonical file stem so a
+        same-symbol partitioned store can never collide with it under
+        ``.staging``/``.archive``/``.journal``.
+        """
+        return self._get_symbol_folder(symbol)
+
+    @abstractmethod
+    def bar_count(self, symbol: str) -> int | None:
+        """Row count from parquet metadata without loading data; None if absent."""
+
+    def partition_groups(self, symbol: str, df: pd.DataFrame):
+        """Yield ``(partition relpath, group_df)`` for a normalized frame.
+
+        Only partitioned backends implement this; the single-file backend
+        stages one part per calendar month instead.
+        """
+        raise NotImplementedError(f"{type(self).__name__} is not partitioned")
 
     def get_last_timestamp(self, symbol: str) -> datetime | None:
         """Get the last timestamp for a symbol without loading all data.
@@ -190,7 +226,12 @@ class SingleFileStorage(StorageBackend):
 
     def save(self, symbol: str, df: pd.DataFrame) -> None:
         df = _prepare_dataframe(df, self.datetime_index)
-        df.to_parquet(self._get_filepath(symbol), index=self.datetime_index, compression=self.compression)
+        write_parquet_atomic(
+            df,
+            self._get_filepath(symbol),
+            index=self.datetime_index,
+            compression=self.compression,
+        )
 
     def load(self, symbol: str) -> pd.DataFrame | None:
         filepath = self._get_filepath(symbol)
@@ -210,22 +251,52 @@ class SingleFileStorage(StorageBackend):
         filepath = self._get_filepath(symbol)
         return filepath.stat().st_size if filepath.exists() else 0
 
+    def store_exists(self, symbol: str) -> bool:
+        return self._get_filepath(symbol).exists()
+
+    def canonical_path(self, symbol: str) -> Path:
+        return self._get_filepath(symbol)
+
+    def store_safe(self, symbol: str) -> str:
+        return f"{self._get_symbol_folder(symbol)}_{self.tag}"
+
+    def bar_count(self, symbol: str) -> int | None:
+        filepath = self._get_filepath(symbol)
+        if not filepath.exists():
+            return None
+        try:
+            return pq.read_metadata(filepath).num_rows
+        except Exception:
+            return None
+
 
 class DailyPartitionedStorage(StorageBackend):
     """Store data partitioned by day (Hive-style: symbol/year=YYYY/month=MM/day=DD/)."""
 
+    partitioned = True
+
     def _get_symbol_dir(self, symbol: str) -> Path:
         return self.data_dir / self._get_symbol_folder(symbol)
 
-    def _get_partition_path(self, symbol: str, dt: datetime) -> Path:
+    def partition_relpath(self, symbol: str, dt: datetime) -> Path:
+        """Partition path relative to the store root — used by staging too."""
         folder = self._get_symbol_folder(symbol)
         return (
-            self._get_symbol_dir(symbol)
-            / f"year={dt.year}"
+            Path(f"year={dt.year}")
             / f"month={dt.month:02d}"
             / f"day={dt.day:02d}"
             / f"{folder}.parquet"
         )
+
+    def _get_partition_path(self, symbol: str, dt: datetime) -> Path:
+        return self._get_symbol_dir(symbol) / self.partition_relpath(symbol, dt)
+
+    def partition_groups(self, symbol: str, df: pd.DataFrame):
+        for date, group in df.groupby(df["datetime"].dt.date):
+            relpath = self.partition_relpath(
+                symbol, datetime.combine(date, datetime.min.time())
+            )
+            yield relpath, group
 
     def _get_partition_files(self, symbol: str) -> list[Path]:
         symbol_dir = self._get_symbol_dir(symbol)
@@ -235,12 +306,16 @@ class DailyPartitionedStorage(StorageBackend):
 
     def save(self, symbol: str, df: pd.DataFrame) -> None:
         df = _prepare_dataframe(df, datetime_index=False)  # Keep datetime as column for groupby
-        for date, group in df.groupby(df["datetime"].dt.date):
-            filepath = self._get_partition_path(symbol, datetime.combine(date, datetime.min.time()))
-            filepath.parent.mkdir(parents=True, exist_ok=True)
+        for relpath, group in self.partition_groups(symbol, df):
+            filepath = self._get_symbol_dir(symbol) / relpath
             if self.datetime_index:
                 group = group.set_index("datetime")
-            group.to_parquet(filepath, index=self.datetime_index, compression=self.compression)
+            write_parquet_atomic(
+                group,
+                filepath,
+                index=self.datetime_index,
+                compression=self.compression,
+            )
 
     def load(self, symbol: str) -> pd.DataFrame | None:
         files = self._get_partition_files(symbol)
@@ -304,8 +379,8 @@ class DailyPartitionedStorage(StorageBackend):
             return  # before normalization: an empty frame has no datetime column to prepare
         new_df = _prepare_dataframe(new_df, datetime_index=False)
 
-        for date, group in new_df.groupby(new_df["datetime"].dt.date):
-            filepath = self._get_partition_path(symbol, datetime.combine(date, datetime.min.time()))
+        for relpath, group in self.partition_groups(symbol, new_df):
+            filepath = self._get_symbol_dir(symbol) / relpath
 
             # If partition exists, merge with existing data
             if filepath.exists():
@@ -317,25 +392,49 @@ class DailyPartitionedStorage(StorageBackend):
                 except Exception as e:
                     logger.warning("Failed to merge partition %s: %s", filepath, e)
 
-            filepath.parent.mkdir(parents=True, exist_ok=True)
             if self.datetime_index:
                 group = group.set_index("datetime")
-            group.to_parquet(filepath, index=self.datetime_index, compression=self.compression)
+            write_parquet_atomic(
+                group,
+                filepath,
+                index=self.datetime_index,
+                compression=self.compression,
+            )
+
+    def store_exists(self, symbol: str) -> bool:
+        return bool(self._get_partition_files(symbol))
+
+    def canonical_path(self, symbol: str) -> Path:
+        return self._get_symbol_dir(symbol)
+
+    def bar_count(self, symbol: str) -> int | None:
+        files = self._get_partition_files(symbol)
+        if not files:
+            return None
+        try:
+            return sum(pq.read_metadata(f).num_rows for f in files)
+        except Exception:
+            return None
 
 
 class MonthlyPartitionedStorage(StorageBackend):
     """Store data partitioned by month (Hive-style: symbol/year_month=YYYY-MM/)."""
 
+    partitioned = True
+
     def _get_symbol_dir(self, symbol: str) -> Path:
         return self.data_dir / self._get_symbol_folder(symbol)
 
+    def partition_relpath(self, _symbol: str, dt: datetime) -> Path:
+        """Partition path relative to the store root — used by staging too."""
+        return Path(f"year_month={dt.strftime('%Y-%m')}") / "data-0.parquet"
+
     def _get_partition_path(self, symbol: str, dt: datetime) -> Path:
-        year_month = dt.strftime("%Y-%m")
-        return (
-            self._get_symbol_dir(symbol)
-            / f"year_month={year_month}"
-            / "data-0.parquet"
-        )
+        return self._get_symbol_dir(symbol) / self.partition_relpath(symbol, dt)
+
+    def partition_groups(self, symbol: str, df: pd.DataFrame):
+        for period, group in df.groupby(df["datetime"].dt.to_period("M")):
+            yield self.partition_relpath(symbol, period.to_timestamp()), group
 
     def _get_partition_files(self, symbol: str) -> list[Path]:
         symbol_dir = self._get_symbol_dir(symbol)
@@ -345,12 +444,16 @@ class MonthlyPartitionedStorage(StorageBackend):
 
     def save(self, symbol: str, df: pd.DataFrame) -> None:
         df = _prepare_dataframe(df, datetime_index=False)  # Keep datetime as column for groupby
-        for period, group in df.groupby(df["datetime"].dt.to_period("M")):
-            filepath = self._get_partition_path(symbol, period.to_timestamp())
-            filepath.parent.mkdir(parents=True, exist_ok=True)
+        for relpath, group in self.partition_groups(symbol, df):
+            filepath = self._get_symbol_dir(symbol) / relpath
             if self.datetime_index:
                 group = group.set_index("datetime")
-            group.to_parquet(filepath, index=self.datetime_index, compression=self.compression)
+            write_parquet_atomic(
+                group,
+                filepath,
+                index=self.datetime_index,
+                compression=self.compression,
+            )
 
     def load(self, symbol: str) -> pd.DataFrame | None:
         files = self._get_partition_files(symbol)
@@ -414,8 +517,8 @@ class MonthlyPartitionedStorage(StorageBackend):
             return  # before normalization: an empty frame has no datetime column to prepare
         new_df = _prepare_dataframe(new_df, datetime_index=False)
 
-        for period, group in new_df.groupby(new_df["datetime"].dt.to_period("M")):
-            filepath = self._get_partition_path(symbol, period.to_timestamp())
+        for relpath, group in self.partition_groups(symbol, new_df):
+            filepath = self._get_symbol_dir(symbol) / relpath
 
             # If partition exists, merge with existing data
             if filepath.exists():
@@ -427,10 +530,29 @@ class MonthlyPartitionedStorage(StorageBackend):
                 except Exception as e:
                     logger.warning("Failed to merge partition %s: %s", filepath, e)
 
-            filepath.parent.mkdir(parents=True, exist_ok=True)
             if self.datetime_index:
                 group = group.set_index("datetime")
-            group.to_parquet(filepath, index=self.datetime_index, compression=self.compression)
+            write_parquet_atomic(
+                group,
+                filepath,
+                index=self.datetime_index,
+                compression=self.compression,
+            )
+
+    def store_exists(self, symbol: str) -> bool:
+        return bool(self._get_partition_files(symbol))
+
+    def canonical_path(self, symbol: str) -> Path:
+        return self._get_symbol_dir(symbol)
+
+    def bar_count(self, symbol: str) -> int | None:
+        files = self._get_partition_files(symbol)
+        if not files:
+            return None
+        try:
+            return sum(pq.read_metadata(f).num_rows for f in files)
+        except Exception:
+            return None
 
 
 _BACKENDS = {
@@ -465,6 +587,10 @@ def detect_storage_format(data_dir: Path) -> StorageFormat:
         return StorageFormat.SINGLE
 
     for item in data_dir.iterdir():
+        # Skip internal dirs (.staging/.archive/.journal) — their contents must
+        # never influence format detection (D11).
+        if item.name.startswith("."):
+            continue
         if item.is_dir() and not item.name.endswith(".parquet"):
             if list(item.glob("year=*/month=*/day=*")):
                 return StorageFormat.DAILY

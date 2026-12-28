@@ -105,7 +105,19 @@ Examples:
     parser.add_argument(
         "--full",
         action="store_true",
-        help="Full download (ignore existing data)",
+        help="Full download (replace the whole store atomically; ignore existing data)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force the replacement path and override validation refusals "
+             "(--force retries a symbol skipped after a refusal)",
+    )
+    parser.add_argument(
+        "--force-empty",
+        action="store_true",
+        help="Permit a zero-bar snapshot: the canonical store is REMOVED "
+             "(archived first) instead of refusing — the 'clear this symbol' case",
     )
     parser.add_argument(
         "--storage-format",
@@ -717,7 +729,11 @@ def run_download(args: argparse.Namespace) -> int:
     # Run downloader
     try:
         downloader = TradeStationDownloader(config)
-        downloader.download_all(incremental=not args.full)
+        downloader.download_all(
+            incremental=not args.full,
+            force=getattr(args, "force", False),
+            force_empty=getattr(args, "force_empty", False),
+        )
         if config.session is not None:
             from .session_resample import export_sessions
             from .storage import create_storage
@@ -732,6 +748,22 @@ def run_download(args: argparse.Namespace) -> int:
                 datetime_index=config.datetime_index,
                 interval=1,
             )
+            # Session outputs are gated separately (plan Step 8): a store
+            # flagged mixed_tail is internally inconsistent — exclude it with
+            # a loud warning until a successful publish clears the flag. The
+            # existing failed_symbols gate is retained: it serves the
+            # different purpose of not deriving sessions from a failed update.
+            from .sidecar import load_sidecar
+            flagged = {
+                s
+                for s in symbols_ok
+                if (sc := load_sidecar(storage, s)) is not None and sc.mixed_tail
+            }
+            for s in sorted(flagged):
+                logger.warning(
+                    "session output suppressed for %s (mixed_tail sidecar)", s
+                )
+            symbols_ok = [s for s in symbols_ok if s not in flagged]
             export_sessions(config, storage, symbols_ok, tz_by_symbol)
         return 0 if downloader.stats.errors == 0 else 1
     except KeyboardInterrupt:

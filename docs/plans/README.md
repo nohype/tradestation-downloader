@@ -2,7 +2,11 @@
 
 ## Active plans
 
-None.
+- `SNAPSHOT_CONSISTENCY_PLAN.md` — every store is a coherent vendor-generation
+  snapshot: atomic replacement publishes, per-store sidecars (generation,
+  refusals, `mixed_tail`, `cleared`), resumable staging, journaled directory
+  swaps, archives, writer lock. Companion notes in
+  `SNAPSHOT_CONSISTENCY_IMPLEMENTATION_NOTES.md`.
 
 ## Completed plans
 

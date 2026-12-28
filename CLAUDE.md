@@ -26,6 +26,14 @@ tradestation/
 ├── config.py            # YAML loading/validation, session section, create_template_config
 ├── downloader.py        # TradeStationDownloader: download logic, _OUTPUT_COLUMNS
 ├── storage.py           # StorageBackend ABC + Single/Daily/Monthly implementations
+├── errors.py            # DownloadError hierarchy; EmptyChunk result marker (not an exception)
+├── atomicio.py          # tmp+replace writes, rename_with_retry (Windows backoff)
+├── chunking.py          # iter_month_chunks, per-unit boundary inclusion, caps, asserts
+├── sidecar.py           # per-store snapshot sidecars (generation/refusal/mixed_tail/cleared)
+├── staging.py           # resumable .staging/ month parts + manifest state machine
+├── swap.py              # single-file publish, journaled dir swap, archives, recovery
+├── lockfile.py          # .download.lock OS byte-range single-writer lock
+├── generation.py        # strict symbol-details fetch + Underlying comparison (D7)
 ├── cli.py               # argparse entry points (download, orders, tdpro, auth)
 ├── sessions.py          # .cst parser (two formats), custom sessions, occurrence expansion
 ├── session_resample.py  # DST-aware resampling of 1-min bars per session; session export
@@ -60,6 +68,8 @@ tradestation-auth
 tradestation-download                          # incremental update of configured symbols
 tradestation-download -s "@ES" "@NQ"           # specific symbols (quote @ on Windows)
 tradestation-download --full                   # ignore existing data
+tradestation-download --force                  # retry a refused/skipped store immediately
+tradestation-download --force-empty            # accept zero bars: archive + REMOVE the store
 tradestation-download --storage-format daily   # single | daily | monthly
 tradestation-download --compression snappy     # zstd | snappy | gzip | lz4 | none
 tradestation-download --interval 5            # bar size 1-1440 min (see Gotchas)
@@ -109,6 +119,25 @@ TradeStation API -> TradeStationAuth (OAuth2) -> TradeStationDownloader -> Stora
                                                                        -> session_resample (session Parquet)
 ```
 
+**Snapshot consistency model** (docs/plans/SNAPSHOT_CONSISTENCY_PLAN.md is normative):
+- Fetches walk forward in UTC calendar-month chunks; every bar must satisfy the chunk's
+  pinned inclusion rule (`chunking.bar_in_chunk` — strict overlap for Minute, unit-period
+  overlap for Daily/Weekly/Monthly so the boundary-straddling bar lands in both chunks and
+  is deduped). Violations raise ValidationError and stop the run.
+- A full/replacement run stages month parts under `data/.staging/<store>/`, validates
+  (D5 empty guard, D13 count/last-ts guards), marks the manifest `completed`, then publishes:
+  single-file via tmp+fsync+copy-archive+os.replace; partitioned via the journaled
+  two-rename swap (`data/.journal/`, recovered at startup, roll-forward biased).
+- A per-store sidecar (`<stem>.snapshot.json` or `snapshot.meta.json`) records the vendor
+  generation (`Underlying`), `last_refusal` (anti-loop: matching hash+underlying =>
+  `skipped-refused`, exit 0, until config/generation changes or `--force`), `mixed_tail`
+  (mid-walk roll marker; blocks incremental + exports until a publish clears it), `cleared`.
+- `data/.download.lock` is an OS byte-range lock held for the whole run; a second writer
+  fails fast. Startup housekeeping recovers interrupted swaps and sweeps stray `.tmp`
+  files and >7-day orphaned staging.
+- `--force` bypasses the refusal check and D13 comparisons; `--force-empty` archives then
+  REMOVES the canonical store when the download produced zero bars (writes `cleared: true`).
+
 ## Storage Formats
 
 `@ES` below is a symbol. With the default datetime index (`symbol_folder()` in storage.py) the folder is `@ES_index_1`; with `--no-datetime-index` it is `@ES`.
@@ -156,7 +185,7 @@ categories: []               # used with --all-categories
 # session:                   # optional; see "Session output"
 ```
 
-Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start_date`, `symbols`, `categories`, `storage_format`, `compression`, `output_formats`, `interval`, `unit`, `max_bars_per_request`, `rate_limit_delay`, `max_retries`, `session`, `ts_csv_time_basis`. Workers and the datetime-index flag are CLI-only (`-w`, `--no-datetime-index`).
+Config keys parsed by `config._parse_config`: `tradestation`, `data_dir`, `start_date`, `symbols`, `categories`, `storage_format`, `compression`, `output_formats`, `interval`, `unit`, `max_bars_per_request` (deprecated — downloads always chunk by month), `rate_limit_delay`, `max_retries`, `archive_retention`, `session`, `ts_csv_time_basis`. Workers and the datetime-index flag are CLI-only (`-w`, `--no-datetime-index`).
 
 ## Session output
 

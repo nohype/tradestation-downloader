@@ -121,6 +121,8 @@ class DownloadConfig:
     rate_limit_delay: float = 0.2  # Delay between API batches (seconds)
     max_retries: int = 3
     max_workers: int = 4  # Parallel download workers (1 = sequential)
+    # Archives kept per store after a replacement (D6; 0 = keep none — dangerous)
+    archive_retention: int = 2
     storage_format: StorageFormat = StorageFormat.SINGLE
     compression: Compression = Compression.ZSTD
     datetime_index: bool = True  # Save with datetime as index (adds _index_1 suffix)

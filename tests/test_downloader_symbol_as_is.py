@@ -52,6 +52,39 @@ def _mock_bars_response(bars):
     return resp
 
 
+def _mock_details_response(symbol, underlying="ESH25"):
+    """Symbol-details entry — the generation/roll check fetches this (D7)."""
+    resp = Mock()
+    resp.status_code = 200
+    resp.headers = {}
+    resp.json.return_value = {"Symbols": [{"Symbol": symbol, "Underlying": underlying}]}
+    resp.raise_for_status = Mock()
+    return resp
+
+
+def _route_requests(bars):
+    """Route the shared requests.get mock: /symbols/ -> details, else barcharts.
+
+    The barcharts mock answers non-empty only for the first chunk request —
+    later chunks get zero bars. Each response's bars must satisfy that
+    chunk's membership rule (D12 assertion), which a fixed bar cannot do
+    for every month.
+    """
+    calls = {"n": 0}
+
+    def route(url, *_a, **_kw):
+        if "/symbols/" in url:
+            return _mock_details_response(url.rsplit("/symbols/", 1)[-1])
+        calls["n"] += 1
+        return _mock_bars_response(bars if calls["n"] == 1 else [])
+
+    return route
+
+
+def _barchart_calls(mock_get):
+    return [c for c in mock_get.call_args_list if "/barcharts/" in c[0][0]]
+
+
 class TestBarchartSymbolAsIs:
     """Barchart requests use each symbol exactly as the user provided it."""
 
@@ -62,15 +95,16 @@ class TestBarchartSymbolAsIs:
             patch("tradestation.downloader.requests.get") as mock_get,
             patch("tradestation.downloader.time.sleep"),
         ):
-            mock_get.return_value = _mock_bars_response([_bar("2025-01-01T00:00:00Z")])
+            mock_get.side_effect = _route_requests([_bar("2025-01-15T00:00:00Z")])
             downloader.download_symbol("@ES", incremental=False)
 
-        url = mock_get.call_args[0][0]
+        calls = _barchart_calls(mock_get)
+        assert len(calls) >= 1, (
+            f"Expected barchart requests, got {mock_get.call_args_list}"
+        )
+        url = calls[0][0][0]
         assert url.endswith("/barcharts/@ES"), (
             f"Expected the exact user symbol in the barchart URL, got {url}"
-        )
-        assert mock_get.call_count == 1, (
-            f"Expected a single barchart request, got {mock_get.call_count}"
         )
 
     def test_suffixed_and_plain_forms_requested_independently(self):
@@ -81,10 +115,10 @@ class TestBarchartSymbolAsIs:
             patch("tradestation.downloader.requests.get") as mock_get,
             patch("tradestation.downloader.time.sleep"),
         ):
-            mock_get.return_value = _mock_bars_response([_bar("2025-01-01T00:00:00Z")])
+            mock_get.side_effect = _route_requests([_bar("2025-01-15T00:00:00Z")])
             for symbol in ("@ES=11INC", "@ES"):
                 downloader.download_symbol(symbol, incremental=False)
-                urls[symbol] = mock_get.call_args[0][0]
+                urls[symbol] = _barchart_calls(mock_get)[-1][0][0]
 
         assert urls["@ES=11INC"].endswith("/barcharts/@ES=11INC"), (
             f"Expected @ES=11INC requested as-is, got {urls['@ES=11INC']}"
@@ -101,10 +135,10 @@ class TestBarchartSymbolAsIs:
             patch("tradestation.downloader.requests.get") as mock_get,
             patch("tradestation.downloader.time.sleep"),
         ):
-            mock_get.return_value = _mock_bars_response([_bar("2025-01-01T00:00:00Z")])
+            mock_get.side_effect = _route_requests([_bar("2025-01-15T00:00:00Z")])
             for symbol in ("@MNGV26", "ESZ25"):
                 downloader.download_symbol(symbol, incremental=False)
-                urls[symbol] = mock_get.call_args[0][0]
+                urls[symbol] = _barchart_calls(mock_get)[-1][0][0]
 
         assert urls["@MNGV26"].endswith("/barcharts/@MNGV26"), (
             f"Expected @MNGV26 requested as-is, got {urls['@MNGV26']}"
@@ -124,18 +158,16 @@ class TestNoCoverageProbing:
             patch("tradestation.downloader.requests.get") as mock_get,
             patch("tradestation.downloader.time.sleep"),
         ):
-            mock_get.return_value = _mock_bars_response([_bar("2025-01-01T00:00:00Z")])
+            mock_get.side_effect = _route_requests([_bar("2025-01-15T00:00:00Z")])
             downloader.download_all(["@ES"], incremental=False)
 
-        assert mock_get.call_args_list, "Expected at least one barchart request"
-        for call in mock_get.call_args_list:
+        calls = _barchart_calls(mock_get)
+        assert calls, "Expected at least one barchart request"
+        for call in calls:
             url = call[0][0]
             assert url.endswith("/barcharts/@ES"), (
                 f"Unexpected request (coverage probe or suffixed symbol): {url}"
             )
-        assert mock_get.call_count == 1, (
-            f"Expected exactly one barchart request, got {mock_get.call_count}"
-        )
 
 
 class TestCoverageProbeMachineryRemoved:

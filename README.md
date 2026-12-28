@@ -68,6 +68,13 @@ tradestation-download -s "@ES" "@NQ" "@CL"
 # Full download (ignore existing data)
 tradestation-download --full
 
+# Force a replacement even when a refusal guard would skip it
+tradestation-download -s "@ES" --full --force
+
+# Accept an empty result and REMOVE the store (archived first); for
+# symbols whose history is legitimately gone at the vendor
+tradestation-download -s "@ES" --force-empty
+
 # Use daily or monthly partitioned storage
 tradestation-download --storage-format daily
 tradestation-download --storage-format monthly
@@ -269,6 +276,75 @@ data/
 └── @NQ_index_1/
     └── ...
 ```
+
+## Snapshot Consistency
+
+Each stored bar series is one coherent vendor generation — the downloader
+treats every store as a snapshot to be published atomically, never a pile of
+incrementally edited files.
+
+**How a download works.** Every run fetches data in UTC calendar-month
+chunks walking forward from `start_date` (full) or from just before the
+last stored bar (incremental). A full/replacement run stages each month's
+bars under `data/.staging/`, validates the assembled snapshot (strictly
+increasing stamps, per-chunk caps, no empty snapshot, no large count or
+last-timestamp regression versus the current store), then publishes
+atomically. Incremental runs append only new bars, bracketed by vendor
+generation checks (see below), and the previous store is never modified
+until the replacement is fully staged and validated.
+
+**Roll detection.** Continuous symbols (`@ES`, `@NG`, ...) get their
+history silently restated by the vendor at every contract roll. Each run
+fetches the symbol's details before and after downloading and compares the
+`Underlying` field against the sidecar's record. A changed underlying
+forces a full replacement; a flip detected mid-download flags the store
+`mixed_tail` and immediately re-downloads it. Symbols whose details carry
+no `Underlying` (individual contracts, equities, custom continuous) simply
+skip detection — they download normally.
+
+**Safety rails.**
+
+- A refused replacement keeps the old store and records `last_refusal` in
+  the sidecar; subsequent runs report `skipped-refused` (exit 0) until the
+  config or the vendor generation changes — `--force` retries immediately.
+- A zero-bar download never replaces a non-empty store. `--force-empty`
+  archives then *removes* the canonical store (it does not write an empty
+  file) and records `cleared: true`.
+- A crashed download resumes next run: months already staged and verified
+  are skipped, anything torn or mismatched is re-fetched.
+- The previous generation is preserved under
+  `data/.archive/<store>/<timestamp>/` before every replacement
+  (`archive_retention` controls how many are kept; default 2, 0 keeps
+  nothing — dangerous).
+- An OS-level lock (`data/.download.lock`) makes simultaneous writer runs
+  fail fast instead of corrupting each other.
+
+**Data-dir internals** (all hidden from `list_symbols` / format detection):
+
+| Path | Purpose |
+|------|---------|
+| `<store>.snapshot.json` / `snapshot.meta.json` | sidecar: generation, refusal, `mixed_tail`, `cleared` |
+| `.staging/` | resumable month-part staging + manifests |
+| `.archive/` | prior generations, timestamped |
+| `.journal/` | interrupted partitioned-swap recovery state |
+| `.download.lock` | single-writer lock (never deleted) |
+
+**Mixed-tail gating.** While a store is flagged `mixed_tail` (post-roll
+bars were appended onto pre-roll history and the remedy failed), it is
+excluded — with a loud warning — from CSV/TS-CSV exports (including
+export-only runs) and session output until a successful publish clears
+the flag.
+
+**Known limitations** (honest capability framing):
+
+- The vendor can rewrite history at any time; only `Underlying` changes
+  are detected, so a same-contract restatement is invisible by design.
+- Directory swaps are not atomic on Windows — the journaled two-rename
+  protocol plus startup recovery bounds the window to a crash landing
+  *between* the two renames, which is detected and completed/rolled back.
+- The writer lock is an OS byte-range lock: it is released automatically
+  if the holder dies, but it is not reliable across NFS/multi-host mounts —
+  keep one writer host per `data_dir`.
 
 ## Session Output
 

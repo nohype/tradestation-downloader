@@ -2,6 +2,7 @@
 Configuration loading and validation.
 """
 
+import logging
 from pathlib import Path
 
 import yaml
@@ -18,6 +19,8 @@ from .models import (
     TsCsvTimeBasis,
     parse_hhmm,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigurationError(Exception):
@@ -107,6 +110,22 @@ def _parse_tradestation_credentials(data: dict | None) -> tuple[str, str, str]:
     return (ts_config["client_id"], ts_config["client_secret"], ts_config["refresh_token"])
 
 
+def _parse_archive_retention(data: dict) -> int:
+    """Parse ``archive_retention`` (D6): archives kept per store after a
+    replacement. Default 2; 0 = keep nothing (dangerous — no rollback)."""
+    value = data.get("archive_retention", 2)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigurationError(
+            f"archive_retention must be a non-negative integer, got {value!r}"
+        )
+    if value == 0:
+        logger.warning(
+            "archive_retention: 0 keeps NO archives — a published replacement "
+            "can never be rolled back"
+        )
+    return value
+
+
 def _parse_config(data: dict) -> DownloadConfig:
     """Parse configuration dictionary into DownloadConfig."""
     client_id, client_secret, refresh_token = _parse_tradestation_credentials(data)
@@ -189,6 +208,7 @@ def _parse_config(data: dict) -> DownloadConfig:
         max_bars_per_request=data.get("max_bars_per_request", 57600),
         rate_limit_delay=data.get("rate_limit_delay", 0.2),
         max_retries=data.get("max_retries", 3),
+        archive_retention=_parse_archive_retention(data),
         storage_format=storage_format,
         compression=compression,
         output_formats=output_formats,
@@ -315,6 +335,14 @@ compression: "zstd"
 rate_limit_delay: 0.2        # Seconds between API requests
 max_retries: 3               # Retries on failed requests
 # Parallel download workers: CLI flag -w/--workers (default 4); not a config key.
+
+# Archive Retention
+# Every replacement download preserves the prior generation under
+# data/.archive/<store>/<timestamp>/ before publishing the new snapshot.
+# archive_retention controls how many past generations are kept per store.
+#   2 (default) - keep the two most recent archives
+#   0           - keep NOTHING: no rollback path exists; dangerous
+archive_retention: 2
 
 # Symbols to Download
 # Specify exactly which symbols you want:
