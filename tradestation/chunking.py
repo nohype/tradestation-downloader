@@ -102,9 +102,10 @@ def chunk_cap(firstdate: datetime, _lastdate: datetime, unit: str, interval: int
     caps include the boundary-straddling bar fetched in both chunks.
     """
     if unit == "Minute":
-        # Longest UTC month is 44,640 slots; scale down for interval N so
-        # exactly N-fold duplication fails.
-        return -(-_MAX_MONTH_MINUTE_SLOTS // interval)
+        # Longest UTC month is 44,640 slots. A shifted bar grid (stamps not
+        # aligned to month-midnight, e.g. a session open at :30) admits one
+        # extra stamp past the boundary — floor + 1 is the exact bound.
+        return _MAX_MONTH_MINUTE_SLOTS // interval + 1
     if unit == "Daily":
         # Every UTC day may trade (crypto), plus one leading straddler.
         return (month_end(firstdate) - month_start(firstdate)).days + 1

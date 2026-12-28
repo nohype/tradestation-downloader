@@ -35,20 +35,6 @@ def _fsync(path: Path) -> None:
         os.fsync(f.fileno())
 
 
-def fsync_dir(path: Path) -> None:
-    """Best-effort fsync of a directory entry (POSIX; absent semantics on Windows)."""
-    if os.name == "nt":
-        return
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def rename_with_retry(src: Path, dst: Path, what: str = "file") -> None:
     """``os.rename``/``os.replace`` with bounded PermissionError backoff (D4).
 

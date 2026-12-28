@@ -25,13 +25,19 @@ from tradestation.chunking import (
     chunk_cap,
 )
 from tradestation.downloader import _OUTPUT_COLUMNS, TradeStationDownloader
-from tradestation.errors import LockHeldError, ValidationError
+from tradestation.errors import (
+    ApiRequestError,
+    DownloadError,
+    LockHeldError,
+    ValidationError,
+)
 from tradestation.lockfile import DownloadLock
 from tradestation.models import DownloadConfig, StorageFormat
 from tradestation.sidecar import (
     Sidecar,
     config_hash,
     load_sidecar,
+    refusal_sidecar,
     write_sidecar,
 )
 from tradestation.staging import StagingArea
@@ -769,14 +775,29 @@ class TestValidation:
         assert len(_stamps(dl, "@ES")) == 2
 
     def test_per_interval_cap_arithmetic(self):
-        # ⌈44640/interval⌉: exactly N-fold duplication must fail.
-        for interval, cap in ((1, 44640), (5, 8928), (15, 2976), (60, 744)):
+        # ⌊44640/N⌋ + 1: a shifted bar grid (e.g. session open at :30)
+        # legitimately fills one extra slot past the month boundary.
+        for interval, cap in ((1, 44641), (5, 8929), (15, 2977), (60, 745)):
             assert chunk_cap(datetime(2025, 1, 1), None, "Minute", interval) == cap
         fd = datetime(2025, 10, 1)
         ld = datetime(2025, 11, 1)
         with pytest.raises(ValidationError):
-            assert_chunk_cap(8929, fd, ld, "Minute", 5, "@ES")
-        assert_chunk_cap(8928, fd, ld, "Minute", 5, "@ES")  # at cap -> ok
+            assert_chunk_cap(8930, fd, ld, "Minute", 5, "@ES")
+        assert_chunk_cap(8929, fd, ld, "Minute", 5, "@ES")  # at cap -> ok
+
+    def test_shifted_grid_fits_cap(self):
+        # Live repro from the final review: 60-min bars stamped at :30 fill
+        # 745 slots in a 31-day month — must not trip the cap.
+        fd = datetime(2025, 10, 1)
+        ld = datetime(2025, 11, 1)
+        stamps = []
+        t = fd + timedelta(minutes=30)
+        while t - timedelta(minutes=60) < ld:
+            if t > fd:
+                stamps.append(t)
+            t += timedelta(minutes=60)
+        assert len(stamps) == 745
+        assert_chunk_cap(len(stamps), fd, ld, "Minute", 60, "@ES")
 
     def test_chunk_cap_violation_hard_fails(self, tmp_path):
         dl = _make_downloader(tmp_path, interval=5)
@@ -1307,3 +1328,115 @@ class TestNullSidecarSemantics:
             dl, _router(bars_fn=_windowed(same), underlying=None), ["ESZ25"]
         )
         assert stats.outcomes["ESZ25"] in ("unchanged", "appended")
+
+
+# ---------------------------------------------------------------------------
+# Final-review regressions: shifted-grid cap, unflagged contamination
+# window, torn-partition fail-stop, cleared-flag provenance.
+# ---------------------------------------------------------------------------
+
+
+class TestFinalReviewRegressions:
+    def test_walk_failure_after_appends_flags_mixed_tail(self, tmp_path):
+        # A chunk fetch dies AFTER bars were published to canonical and the
+        # underlying meanwhile flipped: the store is contaminated and must
+        # be flagged immediately, not left for the next run to discover.
+        dl = _make_downloader(tmp_path)
+        _seed(dl, "@ES", ["2025-10-20T12:00:00Z"], underlying="ESH25")
+        calls = {"bars": 0, "details": 0}
+
+        def underlying_fn(_symbol):
+            calls["details"] += 1
+            return "ESH25" if calls["details"] == 1 else "ESZ25"
+
+        def bars_fn(_fd, _ld):
+            calls["bars"] += 1
+            if calls["bars"] > 1:
+                raise ApiRequestError("simulated API failure mid-walk")
+            return [
+                _bar("2025-10-20T13:00:00Z"),
+                _bar("2025-10-20T13:01:00Z"),
+            ]
+
+        stats = _run(
+            dl, _router(bars_fn=bars_fn, underlying_fn=underlying_fn), ["@ES"]
+        )
+        assert stats.outcomes["@ES"] == "failed-apirequesterror"
+        sidecar = load_sidecar(dl._storage, "@ES")
+        assert sidecar.mixed_tail is True
+        # The appended pre-failure tail is in the store, flagged.
+        assert _stamps(dl, "@ES") == sorted(
+            _naive(t)
+            for t in (
+                "2025-10-20T12:00:00Z",
+                "2025-10-20T13:00:00Z",
+            )
+        )
+
+    def test_walk_failure_same_underlying_does_not_flag(self, tmp_path):
+        # A failure without a generation flip must NOT poison the sidecar —
+        # the store is clean, just incomplete.
+        dl = _make_downloader(tmp_path)
+        _seed(dl, "@ES", ["2025-10-20T12:00:00Z"], underlying="ESH25")
+        calls = {"bars": 0}
+
+        def bars_fn(_fd, _ld):
+            calls["bars"] += 1
+            if calls["bars"] > 1:
+                raise ApiRequestError("simulated API failure mid-walk")
+            return [
+                _bar("2025-10-20T13:00:00Z"),
+                _bar("2025-10-20T13:01:00Z"),
+            ]
+
+        stats = _run(
+            dl, _router(bars_fn=bars_fn, underlying="ESH25"), ["@ES"]
+        )
+        assert stats.outcomes["@ES"] == "failed-apirequesterror"
+        assert load_sidecar(dl._storage, "@ES").mixed_tail is False
+
+    def test_torn_partition_append_fails_loudly(self, tmp_path):
+        # A partition whose data pages are corrupt must not be overwritten
+        # with only the new rows — the symbol fails instead of losing history.
+        dl = _make_downloader(tmp_path, storage_format=StorageFormat("monthly"))
+        _seed(dl, "@ES", ["2025-10-20T12:00:00Z"], underlying="ESH25")
+        parts = dl._storage._get_partition_files("@ES")
+        assert len(parts) == 1
+        parts[0].write_bytes(b"not-a-parquet-file")
+
+        new_row = pd.DataFrame(
+            {
+                "datetime": pd.to_datetime(["2025-10-20T13:00:00Z"]),
+                "open": [100.0],
+                "high": [101.0],
+                "low": [99.0],
+                "close": [100.0],
+                "volume": [10],
+            }
+        )
+        with pytest.raises(DownloadError):
+            dl._storage.append("@ES", new_row)
+
+    def test_refusal_preserves_cleared_flag(self, tmp_path):
+        # --force-empty writes cleared=True; a later refused attempt must
+        # not silently drop that provenance marker.
+        dl = _make_downloader(tmp_path)
+        previous = Sidecar(
+            symbol="@ES",
+            interval=1,
+            unit="Minute",
+            cleared=True,
+            generation_status="known",
+            underlying="ESH25",
+        )
+        sidecar = refusal_sidecar(
+            dl._storage,
+            "@ES",
+            config=dl.config,
+            reason="insufficient data",
+            underlying_observed="ESZ25",
+            previous=previous,
+            store_described=False,
+        )
+        assert sidecar.cleared is True
+        assert sidecar.last_refusal is not None

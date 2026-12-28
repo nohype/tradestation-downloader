@@ -12,6 +12,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from .atomicio import write_parquet_atomic
+from .errors import DownloadError
 from .models import VALID_UNITS, StorageFormat
 
 logger = logging.getLogger(__name__)
@@ -424,7 +425,11 @@ class DailyPartitionedStorage(StorageBackend):
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged
                 except Exception as e:
-                    logger.warning("Failed to merge partition %s: %s", filepath, e)
+                    # Fail-stop: overwriting the partition with only the new
+                    # rows would silently drop its stored history.
+                    raise DownloadError(
+                        f"{symbol}: cannot merge partition {filepath.name}: {e}"
+                    ) from e
 
             if self.datetime_index:
                 group = group.set_index("datetime")
@@ -574,7 +579,11 @@ class MonthlyPartitionedStorage(StorageBackend):
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged
                 except Exception as e:
-                    logger.warning("Failed to merge partition %s: %s", filepath, e)
+                    # Fail-stop: overwriting the partition with only the new
+                    # rows would silently drop its stored history.
+                    raise DownloadError(
+                        f"{symbol}: cannot merge partition {filepath.name}: {e}"
+                    ) from e
 
             if self.datetime_index:
                 group = group.set_index("datetime")

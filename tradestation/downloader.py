@@ -51,7 +51,6 @@ from .lockfile import DownloadLock
 from .models import DownloadConfig, OutputFormat, validate_symbol
 from .sidecar import (
     Sidecar,
-    _utcnow_iso,
     config_hash,
     load_sidecar,
     mixed_tail_sidecar,
@@ -930,9 +929,6 @@ class TradeStationDownloader:
         cleared.generation_status = "known" if underlying else "unknown"
         cleared.last_refusal = None
         cleared.mixed_tail = False
-        cleared.last_full_completed_at = (
-            cleared.last_full_completed_at or _utcnow_iso()
-        )
         write_sidecar(storage, cleared)
         logger.warning(
             "  [%s] empty snapshot accepted via --force-empty: canonical store "
@@ -966,36 +962,55 @@ class TradeStationDownloader:
         pending_status: str | None = None
 
         logger.info("  [%s] incremental from %s...", symbol, start.strftime("%Y-%m-%d %H:%M"))
-        for fd, ld in chunks:
-            result = self._fetch_chunk(symbol, fd, ld)
-            time.sleep(cfg.rate_limit_delay)
-            if isinstance(result, EmptyChunk):
-                continue
-            df = result.df
-            assert_chunk_cap(len(df), fd, ld, cfg.unit, cfg.interval, symbol)
-            assert_chunk_membership(df["datetime"], fd, ld, cfg.unit, cfg.interval, symbol)
-            newest = df.iloc[[-1]]
-            rest = df.iloc[:-1]
-            if pending is not None:
-                rest = pd.concat([pending, rest], ignore_index=True)
-            if not rest.empty:
-                storage.append(symbol, rest)
-                appended_any = True
-                appended += len(rest)
-            pending, pending_status = newest, result.last_bar_status
+        try:
+            for fd, ld in chunks:
+                result = self._fetch_chunk(symbol, fd, ld)
+                time.sleep(cfg.rate_limit_delay)
+                if isinstance(result, EmptyChunk):
+                    continue
+                df = result.df
+                assert_chunk_cap(len(df), fd, ld, cfg.unit, cfg.interval, symbol)
+                assert_chunk_membership(df["datetime"], fd, ld, cfg.unit, cfg.interval, symbol)
+                newest = df.iloc[[-1]]
+                rest = df.iloc[:-1]
+                if pending is not None:
+                    rest = pd.concat([pending, rest], ignore_index=True)
+                if not rest.empty:
+                    storage.append(symbol, rest)
+                    appended_any = True
+                    appended += len(rest)
+                pending, pending_status = newest, result.last_bar_status
 
-        # D14: the single newest bar of the whole download is persisted only
-        # when Closed; missing status drops it (conservative, as before).
-        if pending is not None and pending_status == "Closed":
-            storage.append(symbol, pending)
-            appended_any = True
-            appended += 1
-        elif pending is not None:
-            logger.info(
-                "  [%s] newest bar status %r — not persisting (D14)",
-                symbol,
-                pending_status,
-            )
+            # D14: the single newest bar of the whole download is persisted only
+            # when Closed; missing status drops it (conservative, as before).
+            if pending is not None and pending_status == "Closed":
+                storage.append(symbol, pending)
+                appended_any = True
+                appended += 1
+            elif pending is not None:
+                logger.info(
+                    "  [%s] newest bar status %r — not persisting (D14)",
+                    symbol,
+                    pending_status,
+                )
+        except Exception:
+            # The walk died after bars were already published to canonical.
+            # If the underlying flipped mid-walk the appended tail is
+            # contaminated — flag it now, or exports would ship a mixed
+            # store until the next download run heals it.
+            if appended_any:
+                try:
+                    ua = underlying_of(fetch_details_strict(self._auth, symbol))
+                except Exception:
+                    ua = None  # can't tell — next download run self-heals
+                if ua is not None and ua != underlying_before:
+                    logger.warning(
+                        "  [%s] walk failed after appends and underlying "
+                        "flipped (%s -> %s): flagging mixed_tail",
+                        symbol, underlying_before, ua,
+                    )
+                    mixed_tail_sidecar(storage, symbol, config=cfg, previous=sidecar)
+            raise
         if appended:
             logger.info("  [%s] appended %d bars (%.0fs)", symbol, appended, time.monotonic() - t0)
 

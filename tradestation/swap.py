@@ -235,11 +235,6 @@ def _recover_one_journal(journal: Path) -> None:
         rename_with_retry(canonical, archive, what="canonical store")
         rename_with_retry(staging, canonical, what="staged store")
         journal.unlink(missing_ok=True)
-    elif not canonical_ok and not staging_ok and archive_ok:
-        # Only the archive survives — restoring is strictly better than nothing.
-        logger.warning("Restoring sole surviving archive %s to canonical", archive)
-        rename_with_retry(archive, canonical, what="archived store")
-        journal.unlink(missing_ok=True)
     else:
         # Nothing exists to recover (canonical/staging/archive all absent) —
         # the journal records nothing publishable; delete it.

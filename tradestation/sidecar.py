@@ -214,6 +214,7 @@ def refusal_sidecar(
             last_full_completed_at=previous.last_full_completed_at if previous else None,
             last_incremental_at=previous.last_incremental_at if previous else None,
             mixed_tail=previous.mixed_tail if previous else False,
+            cleared=previous.cleared if previous else False,
         )
     sidecar.last_refusal = Refusal(
         reason=reason,

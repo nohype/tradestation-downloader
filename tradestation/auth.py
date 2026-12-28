@@ -7,10 +7,12 @@ from datetime import datetime, timedelta
 
 import requests
 
+from .errors import DownloadError
+
 logger = logging.getLogger(__name__)
 
 
-class AuthenticationError(Exception):
+class AuthenticationError(DownloadError):
     """Raised when authentication fails."""
 
 

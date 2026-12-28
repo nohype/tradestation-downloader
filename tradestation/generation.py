@@ -76,12 +76,23 @@ def fetch_details_strict(auth: TradeStationAuth, symbol: str) -> dict:
         data = resp.json()
     except ValueError as e:
         raise DetailsUnavailable(f"invalid JSON in symbol details for {symbol}: {e}") from e
-    for entry in data.get("Symbols", []):
-        if entry.get("Symbol") == symbol:
+    if not isinstance(data, dict):
+        raise DetailsUnavailable(
+            f"malformed symbol details payload for {symbol}: expected object"
+        )
+    entries = data.get("Symbols")
+    if not isinstance(entries, list):
+        raise DetailsUnavailable(
+            f"malformed symbol details payload for {symbol}: 'Symbols' missing or not a list"
+        )
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("Symbol") == symbol:
             return entry
     errors = data.get("Errors") or []
     detail = "; ".join(
-        f"{e.get('Symbol')}: {e.get('Error')} {e.get('Message')}" for e in errors
+        f"{e.get('Symbol')}: {e.get('Error')} {e.get('Message')}"
+        for e in errors
+        if isinstance(e, dict)
     )
     raise DetailsUnavailable(
         f"no symbol details returned for {symbol}"

@@ -190,3 +190,54 @@ Not adopted (documented): exports still don't hold the writer lock (pinned
 two-rename gap is documented); archives under a retired `store_safe` name
 aren't pruned; `get_last_timestamp` on single-file loads the whole file
 (needed by D13 anyway).
+
+## Live verification evidence
+
+- **Single-file smoke (market open)**: 2× back-to-back full @NG (~6 min,
+  3,680,731 bars) + incremental. Run 2's prefix at run-1's last stamp was
+  verified row-identical (assert_frame_equal, 3.68M rows) against the
+  archived run-1 bytes; run-1 file archived byte-identical; incremental
+  appended 11 post-ts1 bars only. `tools/smoke_snapshot.py`.
+- **Partitioned smoke (live, monthly)**: full @NG (Nov 2025-now, 377,400
+  bars) published with DatetimeIndex parts (no __index_level_0__), zero
+  empty partitions; incremental appended cleanly; post-incremental prefix
+  row-identical. `tools/smoke_partitioned.py`.
+
+## Final adversarial review (round 4, whole implementation)
+
+Reviewer (`general` profile — `adversarial-reviewer` quota exhausted) read all
+modules against the plan and ran live repros in %TEMP%. Findings and fixes:
+
+- **HIGH — `chunk_cap` off-by-one** (`chunking.py`): cap was `ceil(44640/N)`
+  but a shifted bar grid (stamps not month-aligned) legitimately fills
+  `floor(44640/N) + 1` slots — e.g. 60-min bars stamped at :30 produce 745
+  bars in a 31-day month vs cap 744, and no flag bypassed it. Fixed to
+  `floor + 1`; verified exact bound for divisor and non-divisor intervals
+  with minute-aligned stamps. Regression test `test_shifted_grid_fits_cap`.
+- **LOW — unflagged contamination window**: an incremental walk failing
+  after appends left possibly post-roll bars in canonical with no
+  `mixed_tail` flag until the next download run (exports could ship it).
+  Walk loop now does a best-effort details fetch on failure after appends
+  and flags `mixed_tail` if the underlying provably differs; same-underlying
+  failures do not flag. Both directions regression-tested.
+- **LOW — `refusal_sidecar` dropped `cleared`**: rebuild branch now
+  preserves the `--force-empty` provenance flag. Regression-tested.
+- **LOW — torn-partition merge silently dropped history** (`storage.append`
+  both partitioned backends): unreadable merge source was warned then
+  overwritten with only new rows. Now fails stop with `DownloadError`;
+  regression-tested.
+- Nits fixed: dead elif in `recover_interrupted_swaps` (sole-archive case
+  was already covered by the roll-back branch), unused `RollDuringDownload`
+  and `fsync_dir` removed, `AuthenticationError` now subclasses
+  `DownloadError` (typed `failed-authenticationerror` outcome),
+  `fetch_details_strict` raises `DetailsUnavailable` on malformed payloads
+  (non-dict body, non-list `Symbols`, non-dict entries), `_clear_store` no
+  longer stamps `last_full_completed_at` for a clear that never completed
+  a full.
+- Verified correct by reviewer (no change): full journal 8-combo recovery,
+  sidecar lifecycle vs D8, D14 pending-bar rule + idempotent partitioned
+  drop, D7 pre/post-walk detection, mixed_tail blocking + export gates,
+  exit codes per §7, torn-store probing, `read_partition_file`, boundary
+  semantics, lockfile protocol, migration anti-loop.
+
+Suite: 1093 passed (test_snapshot_consistency.py now 60 tests), ruff clean.

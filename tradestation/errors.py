@@ -27,14 +27,6 @@ class SwapError(DownloadError):
     """A canonical-store publish step (rename/copy/journal) failed."""
 
 
-class RollDuringDownload(DownloadError):
-    """The vendor generation changed while a full download was in flight.
-
-    Skip-class, not an error: staging is discarded and the symbol retries on
-    the next run.
-    """
-
-
 class DetailsUnavailable(DownloadError):
     """The strict symbol-details fetch failed (network/non-200/missing entry).
 
