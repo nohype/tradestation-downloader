@@ -344,6 +344,7 @@ class TestIncompatibleSessionFlags:
             patch("tradestation.rollcheck.run_rollcheck", return_value=0) as mock_roll,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -395,6 +396,7 @@ class TestConfigSessionWithOutputFlags:
             patch("tradestation.rollcheck.run_rollcheck", return_value=0) as mock_roll,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -420,6 +422,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -449,6 +452,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -466,6 +470,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -483,6 +488,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -505,6 +511,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.session_resample.export_sessions", create=True),
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             mock_downloader.return_value.stats.failed_symbols = []
 
             result = run_download(args)
@@ -564,6 +571,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -588,6 +596,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -604,6 +613,7 @@ class TestRunDownloadSessionValidation:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 

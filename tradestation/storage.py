@@ -258,7 +258,7 @@ class SingleFileStorage(StorageBackend):
         return self._get_filepath(symbol)
 
     def store_safe(self, symbol: str) -> str:
-        return f"{self._get_symbol_folder(symbol)}_{self.tag}"
+        return self._get_filepath(symbol).stem
 
     def bar_count(self, symbol: str) -> int | None:
         filepath = self._get_filepath(symbol)

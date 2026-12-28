@@ -14,6 +14,7 @@ unsuitable here: it swallows per-batch failures.
 """
 
 import logging
+import time
 
 import requests
 
@@ -26,16 +27,38 @@ BASE_URL = "https://api.tradestation.com/v3"
 
 
 def fetch_details_strict(auth: TradeStationAuth, symbol: str) -> dict:
-    """Fetch one symbol's detail entry; any failure raises DetailsUnavailable."""
+    """Fetch one symbol's detail entry; any failure raises DetailsUnavailable.
+
+    One retry is granted for the two recoverable statuses, mirroring the
+    bar-fetch policy: 429 waits the Retry-After header; 401 invalidates the
+    token once so the retry can re-authenticate.
+    """
     url = f"{BASE_URL}/marketdata/symbols/{symbol}"
-    headers = {
-        "Authorization": f"Bearer {auth.get_access_token()}",
-        "Content-Type": "application/json",
-    }
-    try:
-        resp = requests.get(url, headers=headers, timeout=30)
-    except requests.RequestException as e:
-        raise DetailsUnavailable(f"symbol details fetch failed for {symbol}: {e}") from e
+    retried_429 = False
+    retried_401 = False
+    while True:
+        headers = {
+            "Authorization": f"Bearer {auth.get_access_token()}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = requests.get(url, headers=headers, timeout=30)
+        except requests.RequestException as e:
+            raise DetailsUnavailable(f"symbol details fetch failed for {symbol}: {e}") from e
+        if resp.status_code == 429 and not retried_429:
+            retried_429 = True
+            wait = int(resp.headers.get("Retry-After", 60))
+            logger.warning(
+                "Rate limited fetching details for %s; waiting %ds", symbol, wait
+            )
+            time.sleep(wait)
+            continue
+        if resp.status_code == 401 and not retried_401:
+            retried_401 = True
+            logger.warning("401 fetching details for %s; refreshing token", symbol)
+            auth.invalidate()
+            continue
+        break
     if resp.status_code != 200:
         raise DetailsUnavailable(
             f"symbol details request for {symbol} failed: "

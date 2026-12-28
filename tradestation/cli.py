@@ -765,7 +765,11 @@ def run_download(args: argparse.Namespace) -> int:
                 )
             symbols_ok = [s for s in symbols_ok if s not in flagged]
             export_sessions(config, storage, symbols_ok, tz_by_symbol)
-        return 0 if downloader.stats.errors == 0 else 1
+        return (
+            0
+            if downloader.stats.errors == 0 and downloader.stats.export_errors == 0
+            else 1
+        )
     except KeyboardInterrupt:
         logger.info("\nDownload interrupted by user")
         return 130

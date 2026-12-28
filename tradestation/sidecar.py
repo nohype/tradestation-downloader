@@ -114,13 +114,13 @@ class Sidecar:
 
 def sidecar_path(storage: "StorageBackend", symbol: str) -> Path:
     """The sidecar path for ``symbol``'s store under ``storage``."""
-    folder = storage._get_symbol_folder(symbol)
+    canonical = storage.canonical_path(symbol)
     from .storage import SingleFileStorage
 
     if isinstance(storage, SingleFileStorage):
-        # canonical file is <folder>_<tag>.parquet; the sidecar shares the stem
-        return storage.data_dir / f"{folder}_{storage.tag}{SIDECAR_SUFFIX}"
-    return storage.data_dir / folder / PARTITIONED_SIDECAR_NAME
+        # <canonical file stem>.snapshot.json (e.g. @ES_index_1_5min.snapshot.json)
+        return canonical.parent / f"{canonical.stem}{SIDECAR_SUFFIX}"
+    return canonical / PARTITIONED_SIDECAR_NAME
 
 
 def load_sidecar(storage: "StorageBackend", symbol: str) -> Sidecar | None:
@@ -130,10 +130,21 @@ def load_sidecar(storage: "StorageBackend", symbol: str) -> Sidecar | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return Sidecar.from_dict(data)
+        sidecar = Sidecar.from_dict(data)
     except Exception as e:
         logger.warning("Ignoring unreadable sidecar %s: %s", path, e)
         return None
+    if sidecar.symbol != symbol:
+        # A sidecar claiming a different symbol is corrupt — never let it
+        # redirect lifecycle decisions for this store.
+        logger.warning(
+            "Ignoring sidecar %s: records symbol %r, expected %r",
+            path,
+            sidecar.symbol,
+            symbol,
+        )
+        return None
+    return sidecar
 
 
 def write_sidecar(storage: "StorageBackend", sidecar: Sidecar) -> Path:
@@ -233,5 +244,8 @@ def mixed_tail_sidecar(
     sidecar.mixed_tail = True
     sidecar.underlying = None
     sidecar.generation_status = "unknown"
+    # A stale refusal must not shadow the contaminated store: if it still
+    # applied this run would have skipped before the walk began.
+    sidecar.last_refusal = None
     write_sidecar(storage, sidecar)
     return sidecar

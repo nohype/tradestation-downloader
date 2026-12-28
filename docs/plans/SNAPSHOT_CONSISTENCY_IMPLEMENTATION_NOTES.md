@@ -87,3 +87,45 @@ Raw fixture: `tests/fixtures/t0_boundaries.json`.
   `failed-*` — either way the store stays gated from exports.
 - **`skipped-details` counts as an error outcome** (exit 1) per section 7,
   not as a skip.
+
+## Adversarial review — round 3 findings (roll/generation state machine) — resolved
+
+Review of the D7/D8 state machine (verdict: faithful; findings below fixed):
+
+- **Torn non-tail partition blind spot (MEDIUM)**: `has_store` now requires
+  `bar_count` (parquet-footer scan of EVERY partition) in addition to
+  `last_ts`, so a torn mid-history partition routes to replacement instead of
+  proceeding to an incremental whose `load()` would fail silently forever.
+- **Double-tag sidecar/store_safe (MEDIUM)**: `store_folder()` already embeds
+  the bar tag for non-base intervals, so `f"{folder}_{tag}"` produced
+  `@ES_index_1_5min_5min.*`. `SingleFileStorage.store_safe` is now the
+  canonical file stem, and `sidecar_path` derives from `canonical_path` —
+  pinned `<stem>.snapshot.json` restored (e.g. `@ES_index_1_5min.snapshot.json`).
+- **`export_errors` invisible to exit code (MEDIUM-LOW)**: `run_download`
+  returns 1 when `export_errors > 0`; `_log_summary` prints the count.
+- **`store_described`** now also requires `has_store` — a sidecar cannot
+  describe a torn/absent canonical.
+- **Disk pre-flight** uses `store_present` (physical bytes), so a torn but
+  large store is still pre-flighted.
+- **Assembly `ValidationError`** (corrupt staged parts) now wipes staging
+  before propagating — the next run re-fetches rather than resuming bad
+  parts; it does NOT write a refusal (corruption != vendor refusal).
+- **Remedy exceptions** (`DownloadError` from the forced full) now also
+  produce `mixed-tail-incomplete`, matching the pinned "failure of any
+  kind"; `mixed-tail-replaced` carries the published bar count.
+- **`last_bar_status`** attributes the status to the max-TimeStamp bar, not
+  the raw last element of the response.
+- **`fetch_details_strict`** retries once on 429 (Retry-After) and once on
+  401 (token invalidate) before raising `DetailsUnavailable`, mirroring the
+  bar-fetch policy.
+- **`load_sidecar`** rejects a sidecar whose recorded symbol differs from
+  the requested one (corrupt sidecar cannot redirect lifecycle decisions).
+- **`mixed_tail_sidecar`** clears a stale `last_refusal` — if it still
+  applied, the run would have skipped before walking.
+- **`skipped-details`** removed from the skip-label tuple (it is always an
+  error outcome; listing it as a skip was dead code).
+- **Refusal check hoisted above store probing** — a refused symbol skips
+  before `get_last_timestamp` pays a full single-file read every run.
+
+Not adopted (documented): `RollDuringDownload` remains in `errors.py` as
+part of the typed-error surface even though nothing raises it today.

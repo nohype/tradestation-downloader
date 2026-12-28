@@ -72,6 +72,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -109,6 +110,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -146,6 +148,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -166,6 +169,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -191,6 +195,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -303,6 +308,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -320,6 +326,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
 
             result = run_download(args)
 
@@ -358,6 +365,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.output_formats == [OutputFormat.CSV, OutputFormat.TS_CSV]
@@ -372,6 +380,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.output_formats == [OutputFormat.PARQUET]
@@ -386,6 +395,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.output_formats == [OutputFormat.CSV]
@@ -400,6 +410,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.output_formats == [OutputFormat.TS_CSV]
@@ -414,6 +425,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.output_formats == [
@@ -440,6 +452,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL
@@ -461,6 +474,7 @@ class TestRunDownload:
             patch("tradestation.cli.TradeStationDownloader") as mock_downloader,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             run_download(args)
 
         assert config.ts_csv_time_basis == TsCsvTimeBasis.LOCAL

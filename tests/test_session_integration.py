@@ -226,6 +226,7 @@ class TestRunDownloadSessionIntegration:
             patch_cli as mock_cli,
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             mock_downloader.return_value.stats.failed_symbols = []
             result = run_download(args)
 
@@ -285,6 +286,7 @@ class TestRunDownloadSessionIntegration:
             caplog.at_level(logging.ERROR),
         ):
             mock_downloader.return_value.stats.errors = 0
+            mock_downloader.return_value.stats.export_errors = 0
             mock_downloader.return_value.stats.failed_symbols = []
             mock_mod.side_effect = error
             mock_cli.side_effect = error

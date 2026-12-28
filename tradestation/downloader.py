@@ -376,9 +376,7 @@ class TradeStationDownloader:
             if outcome.error:
                 self._stats.errors += 1
                 self._stats.failed_symbols.append(symbol)
-            elif outcome.label in (
-                "skipped-roll", "skipped-refused", "skipped-details",
-            ):
+            elif outcome.label in ("skipped-roll", "skipped-refused"):
                 self._stats.symbols_skipped += 1
             else:
                 self._stats.symbols_processed += 1
@@ -416,14 +414,11 @@ class TradeStationDownloader:
 
         sidecar = load_sidecar(storage, symbol)
         store_present = storage.store_exists(symbol)
-        last_ts = storage.get_last_timestamp(symbol) if store_present else None
-        # A torn legacy store (load() -> None) is treated as no-store and
-        # routed to the replacement path (D1).
-        has_store = last_ts is not None
 
-        # D8 ordering: the refusal check evaluates first, before any
-        # forced-full trigger. --force bypasses it (immediate retry);
-        # --force-empty bypasses too (it is the retry for an empty refusal).
+        # D8 ordering: the refusal check evaluates first — before any store
+        # probing or forced-full trigger. --force bypasses it (immediate
+        # retry); --force-empty bypasses too (the retry for an empty
+        # refusal). Checking first also spares a refused store the load.
         if (
             not (force or force_empty)
             and sidecar is not None
@@ -438,6 +433,14 @@ class TradeStationDownloader:
                 sidecar.last_refusal.at,
             )
             return SymbolOutcome("skipped-refused")
+
+        last_ts = storage.get_last_timestamp(symbol) if store_present else None
+        bar_n = storage.bar_count(symbol) if store_present else None
+        # A torn store is treated as no-store and routed to the replacement
+        # path (D1). bar_count footers every partition, catching torn
+        # non-tail parts that get_last_timestamp's last-part-only read
+        # would miss.
+        has_store = last_ts is not None and bool(bar_n)
 
         # D7: while mixed_tail is set the incremental path is structurally
         # blocked — the only forward paths are a full replacement or explicit
@@ -461,7 +464,13 @@ class TradeStationDownloader:
             or generation in (GenerationCheck.DIFFERS, GenerationCheck.SCHEMA_UNKNOWN)
         )
         if triggers_full:
-            if generation in (GenerationCheck.DIFFERS, GenerationCheck.SCHEMA_UNKNOWN):
+            if store_present and sidecar is None:
+                logger.info(
+                    "  [%s] no snapshot sidecar (pre-migration store): forcing "
+                    "full replacement; prior content will be archived",
+                    symbol,
+                )
+            elif generation in (GenerationCheck.DIFFERS, GenerationCheck.SCHEMA_UNKNOWN):
                 logger.warning(
                     "  [%s] vendor generation changed (%s -> %s): forcing "
                     "full replacement",
@@ -470,7 +479,13 @@ class TradeStationDownloader:
                     current_underlying,
                 )
             return self._download_full(
-                symbol, current_underlying, sidecar, has_store, force, force_empty
+                symbol,
+                current_underlying,
+                sidecar,
+                store_present,
+                has_store,
+                force,
+                force_empty,
             )
         return self._download_incremental(
             symbol, current_underlying, last_ts, sidecar
@@ -485,6 +500,7 @@ class TradeStationDownloader:
         symbol: str,
         underlying_before: str | None,
         sidecar: Sidecar | None,
+        store_present: bool,
         has_store: bool,
         force: bool,
         force_empty: bool,
@@ -497,7 +513,9 @@ class TradeStationDownloader:
         data_dir = Path(cfg.data_dir)
 
         # D11 disk pre-flight — before downloading, not just a warning.
-        if has_store:
+        # Sized off the physical store on disk (store_present), so a torn
+        # store that still occupies bytes is pre-flighted too.
+        if store_present:
             store_size = storage.get_file_size(symbol)
             multiplier = 2 if partitioned else 3
             free = shutil.disk_usage(data_dir).free
@@ -574,7 +592,13 @@ class TradeStationDownloader:
             staging.wipe()
             return SymbolOutcome("skipped-roll")
 
-        bars, last_ts_new, n_bars = self._assemble_staged(staging, symbol)
+        try:
+            bars, last_ts_new, n_bars = self._assemble_staged(staging, symbol)
+        except ValidationError:
+            # Corrupt staged snapshot (stale/damaged parts) — wipe so the
+            # next run re-fetches cleanly rather than resuming bad parts.
+            staging.wipe()
+            raise
         try:
             return self._publish_snapshot(
                 symbol, staging, bars, last_ts_new, n_bars, has_store,
@@ -591,7 +615,9 @@ class TradeStationDownloader:
                 reason=str(e),
                 underlying_observed=underlying_after,
                 previous=sidecar,
-                store_described=sidecar is not None and not sidecar.mixed_tail,
+                store_described=sidecar is not None
+                and has_store
+                and not sidecar.mixed_tail,
             )
             return SymbolOutcome("refused", error=True)
 
@@ -946,13 +972,29 @@ class TradeStationDownloader:
         )
         if appended_any:
             sidecar = mixed_tail_sidecar(storage, symbol, config=cfg, previous=sidecar)
-        outcome = self._download_full(
-            symbol, underlying_after, sidecar, has_store=True, force=False, force_empty=False
-        )
+        try:
+            outcome = self._download_full(
+                symbol,
+                underlying_after,
+                sidecar,
+                store_present=True,
+                has_store=True,
+                force=False,
+                force_empty=False,
+            )
+        except DownloadError as e:
+            if not appended_any:
+                raise  # uncontaminated store — report the failure as-is
+            # The store is contaminated and the remedy failed: pinned
+            # composite outcome for failure of any kind.
+            logger.error("  [%s] mixed-tail remedy failed: %s", symbol, e)
+            return SymbolOutcome("mixed-tail-incomplete", error=True)
         if not appended_any:
             return outcome  # uncontaminated store; report the full's own outcome
         if outcome.label == "replaced":
-            return SymbolOutcome("mixed-tail-replaced", archive=outcome.archive)
+            return SymbolOutcome(
+                "mixed-tail-replaced", archive=outcome.archive, bars=outcome.bars
+            )
         return SymbolOutcome("mixed-tail-incomplete", error=outcome.error)
 
     # ------------------------------------------------------------------
@@ -969,7 +1011,11 @@ class TradeStationDownloader:
             )
         if not bars:
             return EmptyChunk()  # legitimate empty — never an error (D16)
-        last_status = bars[-1].get("BarStatus")
+        # Attribute the status to the max-stamp bar, not the raw last element —
+        # API ordering is chronological in practice but not contractually.
+        last_status = max(
+            bars, key=lambda b: b.get("TimeStamp", "")
+        ).get("BarStatus")
         df = self._bars_to_dataframe(bars)
         return Chunk(df=df, last_bar_status=last_status)
 
@@ -1094,10 +1140,11 @@ class TradeStationDownloader:
         logger.info("=" * 60)
         logger.info("DOWNLOAD COMPLETE")
         logger.info(
-            "Processed: %d | Skipped: %d | Errors: %d",
+            "Processed: %d | Skipped: %d | Errors: %d | Export errors: %d",
             self._stats.symbols_processed,
             self._stats.symbols_skipped,
             self._stats.errors,
+            self._stats.export_errors,
         )
         for symbol, outcome in self._stats.outcomes.items():
             archive = self._stats.archives.get(symbol)

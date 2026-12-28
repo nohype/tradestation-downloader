@@ -82,6 +82,8 @@ class Manifest:
 
     @classmethod
     def load(cls, path: Path) -> "Manifest | None":
+        if not path.exists():
+            return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return cls(
