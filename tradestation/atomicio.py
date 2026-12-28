@@ -83,6 +83,34 @@ def rename_with_retry(src: Path, dst: Path, what: str = "file") -> None:
             time.sleep(wait)
 
 
+def unlink_with_retry(path: Path, what: str = "file") -> None:
+    """``unlink`` with bounded PermissionError backoff (D4)."""
+    attempts = len(_RENAME_BACKOFF) + 1
+    for attempt in range(attempts):
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError as e:
+            if attempt == attempts - 1:
+                raise SwapError(
+                    f"could not delete {what} {path} after "
+                    f"{attempts} attempts: {e}"
+                ) from e
+            wait = _RENAME_BACKOFF[attempt]
+            logger.warning(
+                "Delete of %s blocked (%s); retrying in %.0fs "
+                "(attempt %d/%d)...",
+                what,
+                e,
+                wait,
+                attempt + 1,
+                attempts,
+            )
+            time.sleep(wait)
+
+
 def write_parquet_atomic(
     df: pd.DataFrame,
     path: Path,

@@ -272,8 +272,13 @@ class TestBoundaryChaining:
             )
             assert nov.exists()
             part = pd.read_parquet(nov)
-            col = part.index if isinstance(part.index, pd.DatetimeIndex) else part["datetime"]
-            assert list(pd.DatetimeIndex(col).strftime("%Y-%m-%dT%H:%M")) == [
+            # Staged parts must carry the SAME layout save()/append() write —
+            # datetime as index when datetime_index=True — or a later
+            # incremental's appended part concats into union columns and
+            # load() collapses rows to NaT (review 1, HIGH).
+            assert isinstance(part.index, pd.DatetimeIndex)
+            assert "__index_level_0__" not in part.columns
+            assert list(part.index.strftime("%Y-%m-%dT%H:%M")) == [
                 "2025-11-01T00:00",
                 "2025-11-01T00:01",
             ]
@@ -285,6 +290,9 @@ class TestBoundaryChaining:
                 / "data-0.parquet"
             )
             assert nov.exists()
+            part_m = pd.read_parquet(nov)
+            assert isinstance(part_m.index, pd.DatetimeIndex)
+            assert "__index_level_0__" not in part_m.columns
 
     def test_daily_unit_boundary_straddler_fetched_by_both_chunks_once(self, tmp_path):
         """A daily bar straddling the month boundary is returned by both
@@ -946,9 +954,30 @@ class TestStagingDiscipline:
         folder = dl._storage._get_symbol_folder("@ES")
         staging = StagingArea(data_dir, folder, partitioned=False)
         staging.begin(underlying="ESH25", config_hash=config_hash(dl.config))
-        staging.complete_month("2025-10", ["part-2025-10.parquet"], 1, "Closed")
+        ld = datetime(2025, 11, 1)
+        staging.complete_month(
+            "2025-10", ["part-2025-10.parquet"], 1, "Closed", ld
+        )
         # The manifest claims October done but the part file is gone/torn.
-        assert not staging.month_done("2025-10")
+        assert not staging.month_done("2025-10", ld)
+
+    def test_stale_partial_final_month_refetched(self, tmp_path):
+        """A month staged as partial (ld=now) never matches the regenerated
+        window after the month ends — it always refetches."""
+        dl = _make_downloader(tmp_path)
+        data_dir = Path(dl.config.data_dir)
+        folder = dl._storage._get_symbol_folder("@ES")
+        staging = StagingArea(data_dir, folder, partitioned=False)
+        staging.begin(underlying="ESH25", config_hash=config_hash(dl.config))
+        staging.parts.mkdir(parents=True, exist_ok=True)
+        part = staging.parts / "part-2025-10.parquet"
+        pd.DataFrame({"datetime": [_naive("2025-10-20T12:00:00Z")]}).to_parquet(part)
+        ld_partial = datetime(2025, 10, 25, 12, 0)  # mid-month "now"
+        staging.complete_month("2025-10", [part.name], 1, "Closed", ld_partial)
+        # Same regenerated window (in-month resume): reused.
+        assert staging.month_done("2025-10", ld_partial)
+        # Month boundary crossed: regenerated ld is the month end -> refetch.
+        assert not staging.month_done("2025-10", datetime(2025, 11, 1))
 
 
 # ---------------------------------------------------------------------------
@@ -979,6 +1008,64 @@ class TestBoundaryBarFiling:
         monthly_root = tmp_path / "monthly" / "@ES_index_1"
         boundary_m = monthly_root / "year_month=2025-11" / "data-0.parquet"
         assert boundary_m.exists()
+
+    def test_partitioned_store_survives_full_then_incremental(self, tmp_path):
+        """Regression (review 1, HIGH): staged canonical parts must share
+        append()'s layout — a mixed-layout concat in load() collapses the
+        appended rows to NaT."""
+        dl = _make_downloader(
+            tmp_path,
+            storage_format=StorageFormat("monthly"),
+            start_date="2025-10-01",
+        )
+        stamps = ["2025-10-20T12:00:00Z", "2025-10-20T12:01:00Z"]
+        stats = _run(
+            dl, _router(bars_fn=_windowed(stamps)), ["@ES"], incremental=False
+        )
+        assert stats.outcomes["@ES"] == "replaced"
+
+        new_stamp = "2025-10-20T12:02:00Z"
+        stats = _run(
+            dl,
+            _router(bars_fn=_windowed(stamps + [new_stamp])),
+            ["@ES"],
+            incremental=True,
+        )
+        assert stats.outcomes["@ES"] == "appended"
+        assert _stamps(dl, "@ES") == [_naive(t) for t in stamps + [new_stamp]]
+        df = dl._storage.load("@ES")
+        col = df.index if isinstance(df.index, pd.DatetimeIndex) else df["datetime"]
+        assert not col.isna().any()
+
+    def test_dropped_open_bar_leaves_no_empty_partition(self, tmp_path):
+        """When D14 drops a partition's only bar the staged file is deleted —
+        a published 0-row parquet would make get_last_timestamp report NaT
+        and crash the next incremental."""
+        dl = _make_downloader(
+            tmp_path,
+            storage_format=StorageFormat("daily"),
+            start_date="2025-10-01",
+        )
+
+        def bars_fn(fd, ld):
+            fd_n, ld_n = _naive(fd), _naive(ld)
+            out = []
+            for ts, status in (
+                ("2025-10-20T12:00:00Z", "Closed"),
+                ("2025-11-05T12:00:00Z", "Open"),  # global newest, alone in Nov 5
+            ):
+                if bar_in_chunk(_naive(ts), fd_n, ld_n, "Minute", 1):
+                    out.append(_bar(ts, status=status))
+            return out
+
+        stats = _run(dl, _router(bars_fn=bars_fn), ["@ES"], incremental=False)
+        assert stats.outcomes["@ES"] == "replaced"
+        assert _stamps(dl, "@ES") == [_naive("2025-10-20T12:00:00Z")]
+        store_root = Path(dl.config.data_dir) / "@ES_index_1"
+        assert not [
+            f for f in store_root.rglob("*.parquet") if pd.read_parquet(f).empty
+        ]
+        assert dl._storage.get_last_timestamp("@ES") == _naive("2025-10-20T12:00:00Z")
 
 
 # ---------------------------------------------------------------------------

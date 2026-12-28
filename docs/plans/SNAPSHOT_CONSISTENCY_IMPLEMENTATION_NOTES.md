@@ -129,3 +129,64 @@ Review of the D7/D8 state machine (verdict: faithful; findings below fixed):
 
 Not adopted (documented): `RollDuringDownload` remains in `errors.py` as
 part of the typed-error surface even though nothing raises it today.
+
+## Adversarial review — rounds 1 & 2 findings (fetch pipeline + swap/staging) — resolved
+
+- **Partitioned staged parts wrote the wrong schema (HIGH/CRITICAL)**:
+  `_stage_month_parts` wrote `group` (datetime column + RangeIndex) with
+  `index=True`, producing `__index_level_0__` files where append() writes a
+  DatetimeIndex. A later incremental's mixed-layout concat collapsed
+  appended rows to a single NaT — silent data loss on every `load()`.
+  Staged parts now `set_index("datetime")` before write, matching
+  save()/append() byte-layout; the boundary-filing test pins the layout.
+- **Hive partition-key poisoning (CRITICAL, defensive)**: all partition-file
+  reads now go through `read_partition_file()` — a `pq.ParquetFile` read
+  that cannot apply hive partitioning inference (pandas/pyarrow version
+  dependent for `pd.read_parquet` on `key=value` paths) and drops any
+  *stored* `year`/`month`/`day`/`year_month` column, healing poisoned files.
+  Applied to `load()`, `append()` merges, `get_last/first_timestamp`,
+  `_stage_month_parts` merges, `_assemble_staged`, and `month_done`.
+- **Journal recovery matrix completed (HIGH)**: roll-forward now covers the
+  first-publish crash (`staging_ok`, no archive — `had_canonical=False`
+  creates none); `canonical_ok && !staging_ok` (with or without archive)
+  just deletes the leftover journal; all-absent journals are deleted as
+  vacuous; malformed journals (bad JSON/missing keys) are deleted with a
+  warning instead of aborting every startup; one journal's recovery failure
+  no longer kills the whole scan.
+- **`wipe()`/`sweep` strictness (HIGH)**: `StagingArea.wipe()` uses strict
+  `shutil.rmtree` — a partial wipe could leave stale parts that rglob
+  assembly would publish into canonical; the orphan sweep logs loudly on
+  failure instead of ignoring it.
+- **`_holder_info` now reads from byte 1 (MEDIUM)**: byte 0 is the locked
+  region — unreadable while held and a NUL otherwise; the pinned
+  pid/host/start-time conflict message now works.
+- **Non-idempotent D14 drop on partitioned staging (MEDIUM)**: the manifest
+  records `last_bar_stamp` per month; the newest-bar drop fires only while
+  the partition tail still IS that bar — a crash+resume can't eat a second
+  tail bar.
+- **Stale partial-final-month reused on resume (MEDIUM, both reviews)**:
+  manifest entries record the chunk's `lastdate`; `month_done` requires it
+  to equal the regenerated window's — a partial month staged before a month
+  boundary always refetches, closing the permanent month-tail gap.
+- **`get_last/first_timestamp` walk back past 0-row partitions (MEDIUM-LOW)**:
+  an emptied last partition no longer reports NaT (which crashed the
+  incremental walk); the D14 drop also deletes rather than publishes a
+  0-row part.
+- **`_clear_store` honors `archive_retention` (MEDIUM)**: prune runs after a
+  clear; `keep=0` skips the archive write entirely (also on publish).
+- **Deterministic dedupe (LOW)**: sort-then-dedupe swapped to dedupe-then-
+  sort in `_prepare_dataframe` and `_bars_to_dataframe` — keep="last" now
+  deterministically prefers the last input row (matches append()'s merge).
+- **Typed failure hygiene**: `Retry-After` parse guarded (shared
+  `retry_after_seconds`); malformed `Bars` payloads (non-list, non-dict or
+  TimeStamp-less entries) raise `ApiRequestError` instead of leaking
+  KeyError or a false empty; `start_date` coerced through `str()` so
+  date-typed YAML can't TypeError; canonical unlink in `_clear_store` gets
+  the PermissionError retry (`unlink_with_retry`); `*.tmp` residue inside a
+  staged tree is swept before the dir rename; `_fsync` imported top-level
+  in swap.py.
+
+Not adopted (documented): exports still don't hold the writer lock (pinned
+two-rename gap is documented); archives under a retired `store_safe` name
+aren't pruned; `get_last_timestamp` on single-file loads the whole file
+(needed by D13 anyway).

@@ -26,6 +26,14 @@ logger = logging.getLogger(__name__)
 BASE_URL = "https://api.tradestation.com/v3"
 
 
+def retry_after_seconds(resp: requests.Response, default: int = 60) -> int:
+    """Parse the Retry-After header; malformed values get ``default``."""
+    try:
+        return max(0, int(resp.headers.get("Retry-After", default)))
+    except (TypeError, ValueError):
+        return default
+
+
 def fetch_details_strict(auth: TradeStationAuth, symbol: str) -> dict:
     """Fetch one symbol's detail entry; any failure raises DetailsUnavailable.
 
@@ -47,7 +55,7 @@ def fetch_details_strict(auth: TradeStationAuth, symbol: str) -> dict:
             raise DetailsUnavailable(f"symbol details fetch failed for {symbol}: {e}") from e
         if resp.status_code == 429 and not retried_429:
             retried_429 = True
-            wait = int(resp.headers.get("Retry-After", 60))
+            wait = retry_after_seconds(resp)
             logger.warning(
                 "Rate limited fetching details for %s; waiting %ds", symbol, wait
             )

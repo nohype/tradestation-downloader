@@ -35,7 +35,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .atomicio import copy_file, rename_with_retry, write_text_atomic
+from .atomicio import _fsync, copy_file, rename_with_retry, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +82,9 @@ def publish_single_file(
     canonical: Path,
     *,
     index: bool,
-    compression: str,
+    compression: str | None,
     store_safe: str,
+    keep: int = 2,
 ) -> Path | None:
     """Publish one prepared DataFrame as the canonical parquet file (D4).
 
@@ -91,18 +92,17 @@ def publish_single_file(
     The archive copy sits between the completed tmp write and the rename so
     the canonical path never ceases to exist and the previous generation is
     preserved before it is overwritten. Returns the archive path (or None
-    for a first publish). ``prepared_df`` must already be in storage
-    DataFrame form (``_prepare_dataframe`` applied).
+    for a first publish or ``keep == 0``). ``prepared_df`` must already be
+    in storage DataFrame form (``_prepare_dataframe`` applied).
     """
     canonical = Path(canonical)
     canonical.parent.mkdir(parents=True, exist_ok=True)
     tmp = canonical.with_name(canonical.name + ".tmp")
     try:
         prepared_df.to_parquet(tmp, index=index, compression=compression)
-        from .atomicio import _fsync
-
         _fsync(tmp)
-        archive = archive_canonical_file(canonical, store_safe)
+        # keep == 0 keeps nothing — skip the archive copy entirely.
+        archive = archive_canonical_file(canonical, store_safe) if keep > 0 else None
         rename_with_retry(tmp, canonical, what="parquet")
         return archive
     except Exception:
@@ -129,6 +129,10 @@ def swap_staging_to_canonical(
     """
     canonical = Path(canonical)
     staging = Path(staging)
+    # Crash residue inside the staged tree (aborted atomic writes) must not
+    # be carried into canonical by the rename.
+    for tmp in staging.rglob("*.tmp"):
+        tmp.unlink(missing_ok=True)
     archive = archive_dir(data_dir, store_safe)
     journal = journal_path(data_dir, store_safe)
     payload = {
@@ -158,66 +162,89 @@ def swap_staging_to_canonical(
 
 
 def recover_interrupted_swaps(data_dir: Path) -> None:
-    """Resolve leftover journals deterministically at startup (Step 5 item 4)."""
+    """Resolve leftover journals deterministically at startup (Step 5 item 4).
+
+    Roll forward (finish the swap) whenever a validated staging tree is
+    present — including the first-publish case where no archive exists
+    because ``had_canonical`` was false. A malformed journal is deleted:
+    an unparseable journal cannot describe a swap, and leaving it aborts
+    every subsequent run. One bad journal never kills the whole scan.
+    """
     root = journal_dir(data_dir)
     if not root.exists():
         return
     for journal in sorted(root.glob("*.json")):
         try:
-            payload = json.loads(journal.read_text(encoding="utf-8"))
+            _recover_one_journal(journal)
         except Exception as e:
-            logger.warning("Unreadable swap journal %s: %s — leaving for inspection", journal, e)
-            continue
+            logger.error("Failed to recover swap journal %s: %s", journal, e)
+
+
+def _recover_one_journal(journal: Path) -> None:
+    try:
+        payload = json.loads(journal.read_text(encoding="utf-8"))
         canonical = Path(payload["canonical"])
         staging = Path(payload["staging"])
         archive = Path(payload["archive"])
-        store = payload.get("store", canonical.name)
-        logger.warning(
-            "Recovering interrupted store swap for %s (journal state %s)",
-            store,
-            payload.get("state"),
-        )
-        staging_ok = staging.is_dir() and any(staging.iterdir())
-        canonical_ok = canonical.is_dir()
-        archive_ok = archive.is_dir()
+    except Exception as e:
+        # A journal we cannot parse protects no recoverable swap — delete it
+        # rather than abort every startup (it may be hand-seeded garbage).
+        logger.warning("Deleting unreadable swap journal %s: %s", journal, e)
+        journal.unlink(missing_ok=True)
+        return
+    store = payload.get("store", canonical.name)
+    logger.warning(
+        "Recovering interrupted store swap for %s (journal state %s)",
+        store,
+        payload.get("state"),
+    )
+    staging_ok = staging.is_dir() and any(staging.iterdir())
+    canonical_ok = canonical.is_dir()
+    archive_ok = archive.is_dir()
 
-        if staging_ok and archive_ok and not canonical_ok:
-            # Roll forward: archive holds the old generation, staging is validated.
+    if staging_ok and not canonical_ok:
+        # Roll forward, covering BOTH cases: archive holds the old
+        # generation, OR this was a first publish (had_canonical=False —
+        # no archive is ever created). The staged tree was validated.
+        if archive_ok:
             logger.warning("Roll forward: moving staged store %s into canonical", staging)
-            rename_with_retry(staging, canonical, what="staged store")
-            journal.unlink(missing_ok=True)
-        elif not staging_ok and archive_ok and not canonical_ok:
-            # Roll back: staging missing/torn — restore the previous generation.
-            logger.warning("Roll back: restoring archive %s to canonical", archive)
-            rename_with_retry(archive, canonical, what="archived store")
-            journal.unlink(missing_ok=True)
-        elif canonical_ok and archive_ok and not staging_ok:
-            # Swap already completed; only the journal deletion was lost.
-            journal.unlink(missing_ok=True)
-        elif canonical_ok and staging_ok:
-            # Crashed before the first rename (or partial state): redo the
-            # whole protocol — the staged snapshot was validated.
-            logger.warning("Completing interrupted swap for %s", store)
-            if archive_ok:
-                shutil.rmtree(archive, ignore_errors=True)
-            archive.parent.mkdir(parents=True, exist_ok=True)
-            rename_with_retry(canonical, archive, what="canonical store")
-            rename_with_retry(staging, canonical, what="staged store")
-            journal.unlink(missing_ok=True)
-        elif not canonical_ok and not staging_ok and archive_ok:
-            # Only the archive survives — restoring is strictly better than nothing.
-            logger.warning("Restoring sole surviving archive %s to canonical", archive)
-            rename_with_retry(archive, canonical, what="archived store")
-            journal.unlink(missing_ok=True)
         else:
             logger.warning(
-                "Swap journal %s: unrecoverable state (canonical=%s staging=%s "
-                "archive=%s) — leaving for manual inspection",
-                journal,
-                canonical.exists(),
-                staging.exists(),
-                archive.exists(),
+                "Roll forward (first publish, no archive): moving staged "
+                "store %s into canonical",
+                staging,
             )
+        rename_with_retry(staging, canonical, what="staged store")
+        journal.unlink(missing_ok=True)
+    elif not staging_ok and archive_ok and not canonical_ok:
+        # Roll back: staging missing/torn — restore the previous generation.
+        logger.warning("Roll back: restoring archive %s to canonical", archive)
+        rename_with_retry(archive, canonical, what="archived store")
+        journal.unlink(missing_ok=True)
+    elif canonical_ok and not staging_ok:
+        # Swap already completed (or the journal is stale on a healthy
+        # store) — only the journal deletion was lost.
+        journal.unlink(missing_ok=True)
+    elif canonical_ok and staging_ok:
+        # Crashed before the first rename (or partial state): redo the
+        # whole protocol — the staged snapshot was validated.
+        logger.warning("Completing interrupted swap for %s", store)
+        if archive_ok:
+            shutil.rmtree(archive, ignore_errors=True)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        rename_with_retry(canonical, archive, what="canonical store")
+        rename_with_retry(staging, canonical, what="staged store")
+        journal.unlink(missing_ok=True)
+    elif not canonical_ok and not staging_ok and archive_ok:
+        # Only the archive survives — restoring is strictly better than nothing.
+        logger.warning("Restoring sole surviving archive %s to canonical", archive)
+        rename_with_retry(archive, canonical, what="archived store")
+        journal.unlink(missing_ok=True)
+    else:
+        # Nothing exists to recover (canonical/staging/archive all absent) —
+        # the journal records nothing publishable; delete it.
+        logger.warning("Deleting vacuous swap journal %s (nothing to recover)", journal)
+        journal.unlink(missing_ok=True)
 
 
 def prune_archives(data_dir: Path, store_safe: str, keep: int) -> None:

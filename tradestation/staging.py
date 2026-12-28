@@ -28,9 +28,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-import pandas as pd
-
 from .atomicio import write_text_atomic
+from .storage import read_partition_file
 
 logger = logging.getLogger(__name__)
 
@@ -171,41 +170,70 @@ class StagingArea:
             self.manifest.write(self.manifest_file)
 
     def wipe(self) -> None:
-        """Remove the parts tree and the manifest."""
+        """Remove the parts tree and the manifest.
+
+        Strict: a partially-failed rmtree would leave stale parts that
+        rglob-assembly could publish into canonical — fail loudly rather
+        than risk contaminating a store (review 2, HIGH).
+        """
         if self.parts.exists():
-            shutil.rmtree(self.parts, ignore_errors=True)
+            shutil.rmtree(self.parts)
         self.manifest_file.unlink(missing_ok=True)
         self.manifest = None
 
-    def month_done(self, month_key: str) -> bool:
+    def month_done(self, month_key: str, lastdate: datetime) -> bool:
         """Whether ``month_key`` may be skipped at resume.
 
-        Requires a done manifest entry AND all recorded part files present
-        and loadable (the manifest is a hint, not proof — re-verify).
+        Requires a done manifest entry whose recorded chunk-window end
+        matches this run's regenerated one AND all recorded part files
+        present and loadable (the manifest is a hint, not proof —
+        re-verify). The final month's ``ld`` is time-dependent (``now``):
+        a partial month staged before a month boundary never matches the
+        regenerated full-month window, so it always refetches — a stale
+        partial would otherwise gap the month tail permanently (D9's crash
+        window rationale).
         """
         if self.manifest is None:
             return False
         entry = self.manifest.months.get(month_key)
         if not entry or not entry.get("done"):
             return False
+        if entry.get("ld") != lastdate.isoformat():
+            return False
         for name in entry.get("part", []):
             part = self.parts / name
             if not part.exists():
                 return False
             try:
-                pd.read_parquet(part)
+                read_partition_file(part)
             except Exception:
                 return False
         return True
 
-    def complete_month(self, month_key: str, part_names: list[str], bars: int, last_bar_status: str | None) -> None:
-        """Record a month's completion — only AFTER its parts are durable."""
+    def complete_month(
+        self,
+        month_key: str,
+        part_names: list[str],
+        bars: int,
+        last_bar_status: str | None,
+        lastdate: datetime,
+        last_bar_stamp: str | None = None,
+    ) -> None:
+        """Record a month's completion — only AFTER its parts are durable.
+
+        ``last_bar_stamp`` is the newest bar's stamp — recorded so the
+        partitioned D14 newest-bar drop can be applied idempotently after
+        a crash+resume (the partition tail is compared against it, not
+        dropped blindly a second time).
+        """
         assert self.manifest is not None
         self.manifest.months[month_key] = {
             "done": True,
             "part": part_names,
             "bars": bars,
             "last_bar_status": last_bar_status,
+            "last_bar_stamp": last_bar_stamp,
+            "ld": lastdate.isoformat(),
         }
         self.manifest.write(self.manifest_file)
 
@@ -247,7 +275,12 @@ def sweep_orphaned_staging(data_dir: Path, now: float | None = None) -> None:
             if age <= ORPHAN_MAX_AGE_SECONDS:
                 continue
             logger.warning("Sweeping orphaned staging tree %s (%.1f days old)", item, age / 86400)
-            shutil.rmtree(item, ignore_errors=True)
+            try:
+                shutil.rmtree(item)
+            except OSError as e:
+                # Residue here could be picked up by a matching manifest on
+                # a later run — loudly report rather than silently leave it.
+                logger.error("Could not fully sweep %s: %s", item, e)
         else:
             logger.warning("Sweeping orphaned staging manifest %s (%.1f days old)", item, age / 86400)
             item.unlink(missing_ok=True)

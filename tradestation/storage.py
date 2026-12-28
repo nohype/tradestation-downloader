@@ -36,8 +36,8 @@ def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.Data
         if df.index.tz is not None:
             df.index = df.index.tz_convert(None)
         df.index = df.index.as_unit("ns")
-        df = df.sort_index()
         df = df[~df.index.duplicated(keep="last")]
+        df = df.sort_index()
         # An unnamed DatetimeIndex is the datetime: name it so reset_index() yields a
         # "datetime" column (not "index"). A named index keeps its name.
         if df.index.name is None:
@@ -51,9 +51,31 @@ def _prepare_dataframe(df: pd.DataFrame, datetime_index: bool = True) -> pd.Data
     if df["datetime"].dt.tz is not None:
         df["datetime"] = df["datetime"].dt.tz_convert(None)
     df["datetime"] = df["datetime"].dt.as_unit("ns")
-    df = df.sort_values("datetime")
     df = df.drop_duplicates(subset=["datetime"], keep="last")
+    df = df.sort_values("datetime")
     df = df.set_index("datetime") if datetime_index else df.reset_index(drop=True)
+    return df
+
+
+_PARTITION_KEY_COLUMNS = {"year", "month", "day", "year_month"}
+
+
+def read_partition_file(path: Path) -> pd.DataFrame:
+    """Read one canonical/staged partition file without hive inference.
+
+    ``pd.read_parquet`` on a path under ``key=value`` directories applies
+    hive partitioning and returns the keys as extra category columns —
+    which merge paths would then persist into the file. A stored
+    ``year_month``/``year`` column then conflicts with path inference on
+    every subsequent read (ArrowTypeError), permanently poisoning the file.
+    ``ParquetFile`` reads only the physical file. Any *stored*
+    partition-key column (a previously poisoned file) is dropped so the
+    next rewrite heals it.
+    """
+    df = pq.ParquetFile(path).read().to_pandas()
+    drop = _PARTITION_KEY_COLUMNS.intersection(df.columns)
+    if drop:
+        df = df.drop(columns=list(drop))
     return df
 
 
@@ -322,7 +344,7 @@ class DailyPartitionedStorage(StorageBackend):
         if not files:
             return None
         try:
-            df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=not self.datetime_index)
+            df = pd.concat([read_partition_file(f) for f in files], ignore_index=not self.datetime_index)
             return _prepare_dataframe(df, self.datetime_index)
         except Exception as e:
             logger.warning("Failed to load partitions for %s: %s", symbol, e)
@@ -340,38 +362,50 @@ class DailyPartitionedStorage(StorageBackend):
         return sum(f.stat().st_size for f in self._get_partition_files(symbol))
 
     def get_last_timestamp(self, symbol: str) -> datetime | None:
-        """Get last timestamp by reading only the latest partition."""
+        """Get last timestamp from the latest non-empty partition file.
+
+        Sorted files are scanned newest-first; a 0-row partition is skipped
+        rather than reporting NaT (a NaT ``last_ts`` would crash the
+        incremental walk). An unreadable file reports None — a torn store
+        routes to the replacement path (D1).
+        """
         files = self._get_partition_files(symbol)
-        if not files:
-            return None
-        try:
-            # Files are sorted, so last file is the latest partition
-            df = pd.read_parquet(files[-1])
-            if isinstance(df.index, pd.DatetimeIndex):
-                return df.index.max().to_pydatetime()
-            if "datetime" in df.columns:
-                return pd.to_datetime(df["datetime"]).max().to_pydatetime()
-            return None
-        except Exception as e:
-            logger.warning("Failed to get last timestamp for %s: %s", symbol, e)
-            return None
+        for f in reversed(files):
+            try:
+                df = read_partition_file(f)
+            except Exception as e:
+                logger.warning("Failed to get last timestamp for %s: %s", symbol, e)
+                return None
+            if df.empty:
+                continue
+            col = df.index if isinstance(df.index, pd.DatetimeIndex) else df.get("datetime")
+            if col is None:
+                continue
+            ts = col.max()
+            if pd.isna(ts):
+                continue
+            return pd.Timestamp(ts).to_pydatetime()
+        return None
 
     def get_first_timestamp(self, symbol: str) -> datetime | None:
-        """Get first timestamp by reading only the earliest partition."""
+        """Get first timestamp from the earliest non-empty partition file."""
         files = self._get_partition_files(symbol)
-        if not files:
-            return None
-        try:
-            # Files are sorted, so first file is the earliest partition
-            df = pd.read_parquet(files[0])
-            if isinstance(df.index, pd.DatetimeIndex):
-                return df.index.min().to_pydatetime()
-            if "datetime" in df.columns:
-                return pd.to_datetime(df["datetime"]).min().to_pydatetime()
-            return None
-        except Exception as e:
-            logger.warning("Failed to get first timestamp for %s: %s", symbol, e)
-            return None
+        for f in files:
+            try:
+                df = read_partition_file(f)
+            except Exception as e:
+                logger.warning("Failed to get first timestamp for %s: %s", symbol, e)
+                return None
+            if df.empty:
+                continue
+            col = df.index if isinstance(df.index, pd.DatetimeIndex) else df.get("datetime")
+            if col is None:
+                continue
+            ts = col.min()
+            if pd.isna(ts):
+                continue
+            return pd.Timestamp(ts).to_pydatetime()
+        return None
 
     def append(self, symbol: str, new_df: pd.DataFrame) -> None:
         """Append new data by only updating affected partitions."""
@@ -385,7 +419,7 @@ class DailyPartitionedStorage(StorageBackend):
             # If partition exists, merge with existing data
             if filepath.exists():
                 try:
-                    existing = _prepare_dataframe(pd.read_parquet(filepath), datetime_index=False)
+                    existing = _prepare_dataframe(read_partition_file(filepath), datetime_index=False)
                     merged = pd.concat([existing, group], ignore_index=True)
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged
@@ -460,7 +494,7 @@ class MonthlyPartitionedStorage(StorageBackend):
         if not files:
             return None
         try:
-            df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=not self.datetime_index)
+            df = pd.concat([read_partition_file(f) for f in files], ignore_index=not self.datetime_index)
             return _prepare_dataframe(df, self.datetime_index)
         except Exception as e:
             logger.warning("Failed to load partitions for %s: %s", symbol, e)
@@ -478,38 +512,50 @@ class MonthlyPartitionedStorage(StorageBackend):
         return sum(f.stat().st_size for f in self._get_partition_files(symbol))
 
     def get_last_timestamp(self, symbol: str) -> datetime | None:
-        """Get last timestamp by reading only the latest partition."""
+        """Get last timestamp from the latest non-empty partition file.
+
+        Sorted files are scanned newest-first; a 0-row partition is skipped
+        rather than reporting NaT (a NaT ``last_ts`` would crash the
+        incremental walk). An unreadable file reports None — a torn store
+        routes to the replacement path (D1).
+        """
         files = self._get_partition_files(symbol)
-        if not files:
-            return None
-        try:
-            # Files are sorted, so last file is the latest partition
-            df = pd.read_parquet(files[-1])
-            if isinstance(df.index, pd.DatetimeIndex):
-                return df.index.max().to_pydatetime()
-            if "datetime" in df.columns:
-                return pd.to_datetime(df["datetime"]).max().to_pydatetime()
-            return None
-        except Exception as e:
-            logger.warning("Failed to get last timestamp for %s: %s", symbol, e)
-            return None
+        for f in reversed(files):
+            try:
+                df = read_partition_file(f)
+            except Exception as e:
+                logger.warning("Failed to get last timestamp for %s: %s", symbol, e)
+                return None
+            if df.empty:
+                continue
+            col = df.index if isinstance(df.index, pd.DatetimeIndex) else df.get("datetime")
+            if col is None:
+                continue
+            ts = col.max()
+            if pd.isna(ts):
+                continue
+            return pd.Timestamp(ts).to_pydatetime()
+        return None
 
     def get_first_timestamp(self, symbol: str) -> datetime | None:
-        """Get first timestamp by reading only the earliest partition."""
+        """Get first timestamp from the earliest non-empty partition file."""
         files = self._get_partition_files(symbol)
-        if not files:
-            return None
-        try:
-            # Files are sorted, so first file is the earliest partition
-            df = pd.read_parquet(files[0])
-            if isinstance(df.index, pd.DatetimeIndex):
-                return df.index.min().to_pydatetime()
-            if "datetime" in df.columns:
-                return pd.to_datetime(df["datetime"]).min().to_pydatetime()
-            return None
-        except Exception as e:
-            logger.warning("Failed to get first timestamp for %s: %s", symbol, e)
-            return None
+        for f in files:
+            try:
+                df = read_partition_file(f)
+            except Exception as e:
+                logger.warning("Failed to get first timestamp for %s: %s", symbol, e)
+                return None
+            if df.empty:
+                continue
+            col = df.index if isinstance(df.index, pd.DatetimeIndex) else df.get("datetime")
+            if col is None:
+                continue
+            ts = col.min()
+            if pd.isna(ts):
+                continue
+            return pd.Timestamp(ts).to_pydatetime()
+        return None
 
     def append(self, symbol: str, new_df: pd.DataFrame) -> None:
         """Append new data by only updating affected partitions."""
@@ -523,7 +569,7 @@ class MonthlyPartitionedStorage(StorageBackend):
             # If partition exists, merge with existing data
             if filepath.exists():
                 try:
-                    existing = _prepare_dataframe(pd.read_parquet(filepath), datetime_index=False)
+                    existing = _prepare_dataframe(read_partition_file(filepath), datetime_index=False)
                     merged = pd.concat([existing, group], ignore_index=True)
                     merged = merged.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
                     group = merged

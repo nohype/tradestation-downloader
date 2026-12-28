@@ -62,7 +62,9 @@ def subtract_bar_interval(t: datetime, unit: str, interval: int) -> datetime:
     if unit == "Weekly":
         return t - timedelta(days=7)
     if unit == "Monthly":
-        return month_start(t) - timedelta(days=1)  # last instant of prior month
+        # First instant of the prior month's last day — under the unit
+        # inclusion rule this still re-fetches the last stored monthly bar.
+        return month_start(t) - timedelta(days=1)
     raise ValueError(f"unknown unit {unit!r}")
 
 

@@ -23,7 +23,7 @@ from typing import Any
 import pandas as pd
 import requests
 
-from .atomicio import write_parquet_atomic
+from .atomicio import unlink_with_retry, write_parquet_atomic
 from .auth import AuthenticationError, TradeStationAuth
 from .chunking import (
     assert_chunk_cap,
@@ -44,6 +44,7 @@ from .generation import (
     GenerationCheck,
     compare_generation,
     fetch_details_strict,
+    retry_after_seconds,
     underlying_of,
 )
 from .lockfile import DownloadLock
@@ -59,7 +60,12 @@ from .sidecar import (
     write_sidecar,
 )
 from .staging import StagingArea, sweep_orphaned_staging
-from .storage import SingleFileStorage, _prepare_dataframe, create_storage
+from .storage import (
+    SingleFileStorage,
+    _prepare_dataframe,
+    create_storage,
+    read_partition_file,
+)
 from .swap import (
     archive_canonical_file,
     archive_dir,
@@ -535,7 +541,9 @@ class TradeStationDownloader:
         # config hash; anything else is wiped and restarted (D9).
         staging.begin(underlying=underlying_before, config_hash=config_hash(cfg))
 
-        start = datetime.strptime(cfg.start_date, "%Y-%m-%d")
+        # YAML may parse an unquoted start_date into datetime.date — str()
+        # normalizes both representations to the ISO string.
+        start = datetime.strptime(str(cfg.start_date), "%Y-%m-%d")
         now = _utcnow()
         chunks = list(iter_month_chunks(start, now))
         manifest = staging.manifest
@@ -546,13 +554,13 @@ class TradeStationDownloader:
         skipped = 0
         for i, (fd, ld) in enumerate(chunks, 1):
             key = f"{fd:%Y-%m}"
-            if staging.month_done(key):
+            if staging.month_done(key, ld):
                 skipped += 1
                 continue
             chunk = self._fetch_chunk(symbol, fd, ld)
             time.sleep(cfg.rate_limit_delay)
             if isinstance(chunk, EmptyChunk):
-                staging.complete_month(key, [], 0, None)
+                staging.complete_month(key, [], 0, None, ld, None)
                 continue
             assert_chunk_cap(len(chunk.df), fd, ld, cfg.unit, cfg.interval, symbol)
             assert_chunk_membership(
@@ -560,7 +568,12 @@ class TradeStationDownloader:
             )
             part_names = self._stage_month_parts(staging, chunk.df, key, symbol)
             staging.complete_month(
-                key, part_names, len(chunk.df), chunk.last_bar_status
+                key,
+                part_names,
+                len(chunk.df),
+                chunk.last_bar_status,
+                ld,
+                chunk.df["datetime"].max().isoformat(),
             )
             bars_so_far += len(chunk.df)
             logger.info(
@@ -636,12 +649,17 @@ class TradeStationDownloader:
             )
             return [name]
         # Partitioned: file bars by their own stamp into the staged canonical
-        # tree — never filtered to the chunk's calendar month (D12).
+        # tree — never filtered to the chunk's calendar month (D12). The
+        # on-disk layout must match save()/append() byte-for-byte (datetime
+        # as index when datetime_index=True) — the staged tree becomes the
+        # canonical verbatim and load() concats it with appended parts.
         names: list[str] = []
         for relpath, group in storage.partition_groups(symbol, df):
             part = staging.parts / relpath
             if part.exists():
-                existing = pd.read_parquet(part)
+                # ParquetFile-based read: hive-key columns must never leak
+                # into the merge and be persisted (review 2, CRITICAL).
+                existing = read_partition_file(part)
                 if isinstance(existing.index, pd.DatetimeIndex):
                     existing = existing.reset_index(names=["datetime"])
                 group = (
@@ -650,6 +668,8 @@ class TradeStationDownloader:
                     .sort_values("datetime")
                     .reset_index(drop=True)
                 )
+            if storage.datetime_index:
+                group = group.set_index("datetime")
             write_parquet_atomic(
                 group,
                 part,
@@ -678,6 +698,12 @@ class TradeStationDownloader:
         )
         newest_status = (
             manifest.months[non_empty[-1]].get("last_bar_status") if non_empty else None
+        )
+        # The newest bar's stamp, recorded at fetch time — the partitioned
+        # drop below only fires while the partition tail still IS this bar,
+        # so a crash+resume can never apply the drop twice.
+        newest_stamp = (
+            manifest.months[non_empty[-1]].get("last_bar_stamp") if non_empty else None
         )
         if not staging.partitioned:
             part_names = [
@@ -715,7 +741,7 @@ class TradeStationDownloader:
         part_files = sorted(staging.parts.rglob("*.parquet"))
         stats: dict[Path, tuple[int, pd.Timestamp | None]] = {}
         for part in part_files:
-            frame = pd.read_parquet(part)
+            frame = read_partition_file(part)
             col = (
                 frame.index
                 if isinstance(frame.index, pd.DatetimeIndex)
@@ -727,28 +753,51 @@ class TradeStationDownloader:
                 )
             stats[part] = (len(frame), col.max() if len(frame) else None)
         total = sum(n for n, _ in stats.values())
-        if total and newest_status != "Closed":
+        if total and newest_status != "Closed" and part_files:
             last_part = part_files[-1]
-            frame = pd.read_parquet(last_part)
-            logger.info(
-                "  [%s] newest bar status %r — not persisting (D14)",
-                symbol,
-                newest_status,
-            )
-            write_parquet_atomic(
-                frame.iloc[:-1],
-                last_part,
-                index=self._storage.datetime_index,
-                compression=self._storage.compression,
-            )
-            frame = pd.read_parquet(last_part)
+            frame = read_partition_file(last_part)
             col = (
                 frame.index
                 if isinstance(frame.index, pd.DatetimeIndex)
                 else frame["datetime"]
             )
-            stats[last_part] = (len(frame), col.max() if len(frame) else None)
-            total -= 1
+            on_disk_newest = col.max() if len(frame) else None
+            already_dropped = (
+                on_disk_newest is None
+                or (
+                    newest_stamp is not None
+                    and on_disk_newest.isoformat() != newest_stamp
+                )
+            )
+            if already_dropped:
+                # A crashed run already removed the recorded newest bar —
+                # do not eat into the partition tail a second time.
+                pass
+            else:
+                logger.info(
+                    "  [%s] newest bar status %r — not persisting (D14)",
+                    symbol,
+                    newest_status,
+                )
+                trimmed = frame.iloc[:-1]
+                if len(trimmed):
+                    write_parquet_atomic(
+                        trimmed,
+                        last_part,
+                        index=self._storage.datetime_index,
+                        compression=self._storage.compression,
+                    )
+                else:
+                    # The partition held only the newest bar — drop the file
+                    # rather than publish a 0-row parquet into canonical.
+                    last_part.unlink()
+                col = (
+                    trimmed.index
+                    if isinstance(trimmed.index, pd.DatetimeIndex)
+                    else trimmed["datetime"]
+                )
+                stats[last_part] = (len(trimmed), col.max() if len(trimmed) else None)
+                total -= 1
         last_ts = max(
             (ts for _, ts in stats.values() if ts is not None), default=None
         )
@@ -821,6 +870,7 @@ class TradeStationDownloader:
                 index=storage.datetime_index,
                 compression=storage.compression,
                 store_safe=staging.store_folder,
+                keep=cfg.archive_retention,
             )
             staging.cleanup_after_publish()
 
@@ -855,16 +905,24 @@ class TradeStationDownloader:
         cfg = self.config
         canonical = storage.canonical_path(symbol)
         archive = None
+        keep = cfg.archive_retention
         if staging.partitioned:
             if canonical.exists():
-                archive = archive_dir(Path(cfg.data_dir), staging.store_folder)
-                archive.parent.mkdir(parents=True, exist_ok=True)
-                rename_with_retry(canonical, archive, what="canonical store")
+                if keep > 0:
+                    archive = archive_dir(Path(cfg.data_dir), staging.store_folder)
+                    archive.parent.mkdir(parents=True, exist_ok=True)
+                    rename_with_retry(canonical, archive, what="canonical store")
+                else:
+                    shutil.rmtree(canonical)
             staging.wipe()
         else:
-            archive = archive_canonical_file(canonical, staging.store_folder)
-            canonical.unlink(missing_ok=True)
+            if keep > 0:
+                archive = archive_canonical_file(canonical, staging.store_folder)
+            unlink_with_retry(canonical, what="canonical store")
             staging.wipe()
+        # A clear still honors archive_retention (keep=0 keeps nothing —
+        # including any archives from earlier publishes).
+        prune_archives(Path(cfg.data_dir), staging.store_folder, keep)
 
         cleared = sidecar or Sidecar(symbol=symbol, interval=cfg.interval, unit=cfg.unit)
         cleared.cleared = True
@@ -1009,6 +1067,14 @@ class TradeStationDownloader:
             raise ApiRequestError(
                 f"{symbol}: response for {firstdate}..{lastdate} has no 'Bars' field"
             )
+        if not isinstance(bars, list) or any(
+            not isinstance(b, dict) or "TimeStamp" not in b for b in bars
+        ):
+            # Schema drift inside the payload — hard failure, not a silent
+            # empty or a KeyError crash (D3).
+            raise ApiRequestError(
+                f"{symbol}: malformed 'Bars' payload for {firstdate}..{lastdate}"
+            )
         if not bars:
             return EmptyChunk()  # legitimate empty — never an error (D16)
         # Attribute the status to the max-stamp bar, not the raw last element —
@@ -1047,7 +1113,7 @@ class TradeStationDownloader:
                     raise ApiRequestError(
                         f"{symbol}: rate limited after {self.config.max_retries} retries"
                     )
-                wait = int(resp.headers.get("Retry-After", 60))
+                wait = retry_after_seconds(resp)
                 logger.warning("Rate limited, waiting %ds...", wait)
                 time.sleep(wait)
                 return self._api_request(symbol, firstdate, lastdate, retry + 1)
@@ -1115,7 +1181,9 @@ class TradeStationDownloader:
                 if col in df.columns
                 else pd.Series(pd.NA, index=df.index, dtype="Int64")
             )
-        out = out.sort_values("datetime").drop_duplicates(subset=["datetime"], keep="last")
+        # Dedupe on input (response) order before sorting — a stable sort of
+        # equal stamps would make the keep="last" winner nondeterministic.
+        out = out.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime")
         return out.reset_index(drop=True)
 
     # ------------------------------------------------------------------

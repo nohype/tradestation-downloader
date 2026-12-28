@@ -67,7 +67,11 @@ class DownloadLock:
 
     def _holder_info(self) -> str:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            # The JSON payload starts at byte 1; byte 0 is the lock region
+            # (unreadable while held, and a stray NUL otherwise).
+            with open(self.path, "rb") as f:
+                f.seek(1)
+                data = json.loads(f.read().decode("utf-8"))
             return (
                 f"pid {data.get('pid')} on host {data.get('host')} "
                 f"since {data.get('started_at')}"
